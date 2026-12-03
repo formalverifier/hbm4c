@@ -33,7 +33,16 @@ ifeq ($(GEOM),small)
 else
   GEOM_DEF :=
 endif
-SIM_BUILD := sim_build_$(TOPLEVEL)_$(GEOM)
+# SYSECC=0 builds the inline-ECC-off configuration (hbm4_pkg SYSECC_EN = 0):
+# every column holds data, and the row/column split is a power of two.  Never
+# built before Rev 1.7, when building it found its decode a cycle out of step
+# (OPEN-18).  testbench.py reads the same variable for its geometry.
+SYSECC ?= 1
+ifeq ($(SYSECC),0)
+  GEOM_DEF += -DSYSECC_EN_OVERRIDE=0
+  ECC_SFX  := _noecc
+endif
+SIM_BUILD := sim_build_$(TOPLEVEL)_$(GEOM)$(ECC_SFX)
 
 EXTRA_ARGS += --trace --trace-structs $(GEOM_DEF) -Wno-fatal
 

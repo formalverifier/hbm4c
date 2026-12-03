@@ -35,7 +35,7 @@ module hbm4_sys_ecc
   // tools/check_hmatrix.py verifies those three at the full 256-bit width.
   parameter  int unsigned DW = AG_BYTES * 8,   // 256
   parameter  int unsigned SW = 10,             // syndrome / check bits
-  localparam int unsigned FW = ECC_FIELD_W     // 16-bit stored field
+  localparam int unsigned FW = ECC_FIELD_W     // stored field / link code, 17 bits
 ) (
   // ---- encode --------------------------------------------------------------
   input  logic [DW-1:0] enc_data,

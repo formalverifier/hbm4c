@@ -1,6 +1,7 @@
 # Formal Scaling Argument
 
-**Rev 1.6** · reviewed at each signoff (verification plan criterion S5). Rev 1.6 updated counts. Rev 1.5 added §5c and
+**Rev 1.7** · reviewed at each signoff (verification plan criterion S5). Rev 1.7 added §5d.
+Rev 1.6 updated counts. Rev 1.5 added §5c and
 updated the counts and the coverage table. Rev 1.4 added §5b.
 
 Proofs run at reduced geometry (`FV_SMALL`). This document is the argument that results at
@@ -118,7 +119,7 @@ addresses**. For those blocks the scaling argument below is not load-bearing at 
 is no gap to bridge.
 
 `FV_SMALL` is retained because it runs in seconds rather than minutes, which is what makes
-`mutate.sh` viable as a per-push gate — 98 mutations across 22 blocks is only tractable at
+`mutate.sh` viable as a per-push gate — 100 mutations across 22 blocks is only tractable at
 reduced scale. (The full-scale timing and address-map proofs still close: re-run with
 `FV_DEFINES=` for Rev 1.4, both pass unbounded at production geometry in under four minutes.)
 
@@ -268,6 +269,23 @@ reference model then folded columns 16–31 onto 0–15 at production geometry. 
 back, so nothing could notice. It surfaced the first time a scoreboard did, as reads returning
 another block's data. **Testbench widths come from the same constants as the RTL's** (`COL_W`
 from `N_COL_RAW`), and a production-geometry data check is now part of the regression.
+
+## 5d. A build option nothing built (Rev 1.7)
+
+`SYSECC_EN` selects inline system ECC. Every proof, simulation and synthesis run had used the
+default, `1`. The other value was a parameter in the package and nothing more, so three defects
+waited in it:
+
+- **The decode was a cycle out of step** (OPEN-18): row and column one register behind valid.
+- **The link-ECC code width followed the option.** At production geometry it shrank to 8 bits,
+  too narrow for the 11-bit link code, and the build failed lint. At reduced geometry it
+  shrank only to 16, which fits, so the reduced configuration hid this one too.
+- **A proof property wrapped**, `COL_W'(N_COL_DATA)`, because the column count becomes a power
+  of two.
+
+**The rule:** a configuration that is offered is a configuration that is built. Each value of
+a build option the documents offer needs at least one proof target and one simulation run.
+`SYSECC_EN = 0` now has `addrmap_noecc` (both geometries) and `make SYSECC=0` in `sim/`.
 
 ---
 

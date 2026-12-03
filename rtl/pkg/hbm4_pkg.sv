@@ -70,14 +70,29 @@ package hbm4_pkg;
   // row; the ECC for a block therefore sits in the SAME bank and the SAME open
   // row as its data (docs/02-architecture.md 10.3).
   // -------------------------------------------------------------------------
+`ifdef SYSECC_EN_OVERRIDE
+  // Build-time override, so the SYSECC_EN = 0 configuration can be built and
+  // verified at all (OPEN-18: until Rev 1.7 nothing ever built it, and its
+  // decode was misaligned).
+  parameter int unsigned SYSECC_EN   = `SYSECC_EN_OVERRIDE;
+`else
   parameter int unsigned SYSECC_EN   = 1;
+`endif
   parameter int unsigned N_COL_RAW   = ROW_SIZE_B / AG_BYTES;             // 32
   parameter int unsigned N_COL_ECC   = (SYSECC_EN != 0) ? (N_COL_RAW / 16) : 0; // 2
   parameter int unsigned N_COL_DATA  = N_COL_RAW - N_COL_ECC;             // 30
   // data blocks covered by one ECC block (one per row-half)
   parameter int unsigned ECC_FANOUT  = N_COL_DATA / (N_COL_ECC == 0 ? 1 : N_COL_ECC);
-  // check-field width per data block inside an ECC block
-  parameter int unsigned ECC_FIELD_W = (AG_BYTES * 8) / ECC_FANOUT;       // 16
+  // Check-field width per data block, as laid out when inline ECC is ON: 17 at
+  // both geometries.  It is ALSO the width of the link-ECC code on dfi_rdcode
+  // (hbm4_sys_ecc: 10 check bits + poison), so it must not follow SYSECC_EN.
+  // Until Rev 1.7 it was derived from ECC_FANOUT, which with SYSECC_EN = 0 is
+  // the whole row: 8 bits at production geometry, too narrow for the link code,
+  // and the build failed lint (found by building that configuration, OPEN-18;
+  // reduced geometry got 16 and hid it).  Computing it from N_COL_RAW keeps the
+  // default build bit-identical and the DFI port the same width either way.
+  parameter int unsigned ECC_FANOUT_ON = (N_COL_RAW - N_COL_RAW / 16) / (N_COL_RAW / 16);
+  parameter int unsigned ECC_FIELD_W = (AG_BYTES * 8) / ECC_FANOUT_ON;    // 17
 
   // -------------------------------------------------------------------------
   // Address field widths

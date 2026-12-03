@@ -39,6 +39,12 @@ else:
     TQ_DEPTH = 4      # initial credits per NHI port (docs/03 §7)
     TAG_W = 2         # narrowed under FV_SMALL (hbm4_pkg)
 
+# SYSECC=0 (sim/Makefile) builds with inline ECC off: no column is reserved for
+# ECC, so every column holds data and no block address is out of range.
+SYSECC = os.environ.get("SYSECC", "1") != "0"
+if not SYSECC:
+    N_COL_DATA = N_COL_RAW
+
 # Width of one phase of dfi_col_addr: COL_W in hbm4_pkg, $clog2(N_COL_RAW).
 # Until Rev 1.5 the monitor derived it from N_COL_DATA as
 # (N_COL_DATA + 1).bit_length() - 1, which is right at reduced geometry (4) and
@@ -53,8 +59,8 @@ COL_W = (N_COL_RAW - 1).bit_length()
 # low log2(N_BANK)). Requests here decode out of range and are answered with
 # rsp_err = 3 since Rev 1.6 (OPEN-13).
 PC_BLK_W = 25 if os.environ.get("GEOM", "small") == "full" else 10
-OOR_BASE = (N_ROW * N_COL_DATA) << (N_BANK.bit_length() - 1)
 BLK_MAX = (1 << PC_BLK_W) - 1
+OOR_BASE = ((N_ROW * N_COL_DATA) << (N_BANK.bit_length() - 1)) if SYSECC else BLK_MAX + 1
 
 
 class DfiMonitor:

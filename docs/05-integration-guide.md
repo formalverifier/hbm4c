@@ -1,6 +1,6 @@
 # 05 — Integration Guide
 
-**HBM4 Memory Controller · Rev 1.6**
+**HBM4 Memory Controller · Rev 1.7**
 
 For the SoC integrator. What to instantiate, what to connect, what to constrain, and the
 things that will bite you if you skip them.
@@ -44,7 +44,9 @@ hbm4_addr_slice #(.N_STACK(4)) u_slice (
 > **Status (Rev 1.4):** these examples show the specified interface. As built, `hbm4_sys_top`
 > has two parameters: `RD_FIFO_DEPTH` (32) and `BOOT_DELAY_SHIFT` (0, for simulation only and
 > 0 in silicon). Geometry (`N_STACK`, `TQ_DEPTH`, `WBUF_DEPTH`, `SYSECC_EN`, `N_BG`, …) is set
-> in `hbm4_pkg`, not per instance. Its ports are flat arrays, not interface bundles: `clk` and
+> in `hbm4_pkg`, not per instance. `SYSECC_EN` can be overridden at build time with
+> `-DSYSECC_EN_OVERRIDE=0` (inline ECC off). That configuration is built and verified since
+> Rev 1.7: until then its decode was misaligned (OPEN-18). Its ports are flat arrays, not interface bundles: `clk` and
 > `rst_n` (there is no `clk_cfg` and no `warm_rst_n`); the configuration ports (`tcfg`, `lcfg`,
 > `cfg_*`, `irq_mask`); `boot_start` / `ctrl_ready` / `boot_failed`; the NHI as `req_*` /
 > `rsp_*` arrays of `N_PC_TOTAL`; the DFI as `dfi_*` arrays; the per-stack boot command path

@@ -7,6 +7,10 @@ Until this existed the design had been through Verilator lint and forty formal p
 **had never been synthesized**. The entire architecture is justified by a 1 ns core clock
 (docs/02 §3); that number was an assumption with nothing behind it.
 
+> **Rev 1.7:** no change to the default build's netlist. The Rev 1.7 decode fix is in the
+> `SYSECC_EN = 0` branch only, and the link-code width stays at 17 bits. The Rev 1.6 numbers
+> below stand. The `SYSECC_EN = 0` build has not been synthesized.
+
 ## Rev 1.6 — small delta, and a warning about noise
 
 Rev 1.6 answers out-of-range requests with `rsp_err = 3` (OPEN-13). That adds a write flag and

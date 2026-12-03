@@ -1,6 +1,6 @@
 # 06 — Verification Plan
 
-**HBM4 Memory Controller · Rev 1.6 · fully open-source toolchain**
+**HBM4 Memory Controller · Rev 1.7 · fully open-source toolchain**
 
 ---
 
@@ -452,7 +452,7 @@ timings that are not the ones in the silicon. Track it in
 > datasheet exists. Several criteria have no implementation in the repository: S2 (the regression runs
 > at reduced geometry, `FV_DEFINES ?= -DFV_SMALL`. `FV_DEFINES=` builds production geometry,
 > but only the timing and address-map proofs have been run that way, in their `prove` mode, and
-> no full-scale BMC at depth ≥ 40 exists), S3 (there is no `mcy`; the 98-mutation
+> no full-scale BMC at depth ≥ 40 exists), S3 (there is no `mcy`; the 100-mutation
 > `formal/mutate.sh` stands in for it), S8 (no coverage is collected) and S11 (there is no
 > Icarus flow). §15 lists what is covered.
 
@@ -593,7 +593,7 @@ bank group** — constraint C2, measured rather than argued.
 
 ## 15. Rev 1.0 — synthesis, and the rest of A1
 
-### Simulation coverage now (Rev 1.6)
+### Simulation coverage now (Rev 1.7)
 
 | Suite | Level | Geometry | Result |
 |---|---|---|---|
@@ -601,6 +601,10 @@ bank group** — constraint C2, measured rather than argued.
 | `test_slice.py` | pseudo-channel slice | **production** | **17/17 pass** |
 | `test_boot.py` | **stack** (4 slices + sequencer at reduced geometry) | reduced | **6/6 pass** |
 | `test_system.py` | **system** (2 stacks, 8 slices, + supervisor) | reduced | **5/5 pass** |
+
+Rev 1.7 runs the whole slice suite a second time with inline ECC off (`make SYSECC=0`). It
+fails on the Rev 1.6 decode (OPEN-18) and passes now, at both geometries. The address-map proof
+also runs in both configurations (`addrmap`, `addrmap_noecc`).
 
 Rev 1.6 added `test_out_of_range_answered` (OPEN-13), which fails on Rev 1.5 RTL at both
 geometries. Rev 1.5 added four tests: `test_raw_two_queued_writes`, `test_every_request_answered`,

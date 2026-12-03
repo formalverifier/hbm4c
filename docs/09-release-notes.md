@@ -25,12 +25,70 @@ hash, and the formal property set are coupled by design.
 
 ---
 
-## Rev 1.6 — current
+## Rev 1.7 — current
+
+**Status: the `SYSECC_EN = 0` configuration (inline system ECC off) is fixed, and is now
+built and verified. Its address decode was a cycle out of step (OPEN-18), and building it for
+the first time found two more defects. All three are fixed. With this release every RTL defect
+the Rev 1.4 review found is closed. Still open: OPEN-14 (no proof covers the slice), and from
+the same review, `make -C syn` counting loops in a stale log.**
+
+### The decode was a cycle out of step
+
+With inline ECC off, the row/column split is a power of two, so `hbm4_addr_decode` uses a plain
+bit select instead of the divide by 30. It kept the two-cycle pipeline depth for valid and the
+bank bits, but put the remainder through only one register. So row and column belonged to the
+*next* request: every access went to the right bank and the wrong row and column. The
+remainder is now two registers deep.
+
+### Building the configuration found two more
+
+Until now `SYSECC_EN = 0` was a package parameter that nothing built. The new build override
+`-DSYSECC_EN_OVERRIDE=0` makes it buildable, and building it found:
+
+* **The link-ECC code width followed the option.** `ECC_FIELD_W`, the per-block check field
+  of inline ECC, is also the width of the link-ECC code on `dfi_rdcode`, which needs 11 bits
+  (10 check bits and poison). With inline ECC off it came out at **8 bits** at production
+  geometry, and the build failed lint. Reduced geometry got 16 bits and hid it. It is now
+  computed as if inline ECC were on: 17 bits either way. The default build is unchanged, and
+  the DFI port is the same width in both configurations. The package comment also said 16; it
+  is 17.
+* **A proof property wrapped.** The address-map miter's `p_col_data` compared against
+  `COL_W'(N_COL_DATA)`, which is 0 when the column count is a power of two. It is now compared
+  at 32 bits. This is the fourth instance of that defect class
+  ([formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md)).
+
+### Verification
+
+* **New proof target `addrmap_noecc`:** the address-map miter on the ECC-off build. On the
+  Rev 1.6 decode, `p_recon` fails at step 4: the decoded row and column do not reconstruct their
+  own request's address. Fixed, it proves at reduced and at production geometry.
+* **`make SYSECC=0` in `sim/`** runs the slice suite on the ECC-off build.
+  * On the Rev 1.6 decode, two tests fail at reduced geometry and three at production geometry,
+    each with reads returning data never written to their block.
+  * Fixed, everything passes: 15 tests with 2 skipped at reduced geometry, 16 with 1 skipped at
+    production. The skips are the out-of-range test, since nothing is out of range with ECC off,
+    and the production-only efficiency test. Efficiency is still 98.8%.
+  * `test_write_read_data` passed even on the broken decode. Its writes are too regular to
+    expose a one-request shift, which is why the read-data scoreboard matters.
+  * Stack boot and system tests also pass with ECC off.
+* **Mutations: 100**, all caught. The two new ones re-insert the short remainder, for column
+  and for row; only `addrmap_noecc` can catch them.
+* **Totals for the default build:**
+  * Slice: 17/17 at production geometry.
+  * Stack boot 6/6, system 5/5.
+  * **48/48 proof tasks.**
+* **Area and timing are unchanged.** The decode change is only in the ECC-off branch, and the
+  link-code width is unchanged at 17 bits, so the default netlist is the same as Rev 1.6.
+
+---
+
+## Rev 1.6
 
 **Status: a request addressed beyond capacity is now answered, with `rsp_err = 3`, instead of
 being dropped (OPEN-13). With that, every defect the Rev 1.4 review found in the request and
 response path is fixed. OPEN-14 (no proof of the slice) and OPEN-18 (`SYSECC_EN = 0` decode)
-stay open.**
+stayed open (OPEN-18 is closed in Rev 1.7).**
 
 ### Out-of-range requests: an access fault, not silence
 

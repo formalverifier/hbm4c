@@ -23,7 +23,7 @@ PKG       := $(RTL)/pkg/hbm4_pkg.sv $(RTL)/pkg/hbm4_timing_pkg.sv
 # SCALING.md).  Full-scale runs use FV_DEFINES= on the command line.
 FV_DEFINES ?= -DFV_SMALL
 
-PROOFS := divc wdataram addrmap timing bankst colarb rowarb pool wbuf cmplq cmplq4 refresh nhi rdfifo ecc ecccache errlog linkecc scrub eccinit csr pmgr initseq
+PROOFS := divc wdataram addrmap addrmap_noecc timing bankst colarb rowarb pool wbuf cmplq cmplq4 refresh nhi rdfifo ecc ecccache errlog linkecc scrub eccinit csr pmgr initseq
 
 .PHONY: all clean $(PROOFS)
 all: $(PROOFS)
@@ -47,6 +47,16 @@ addrmap:
 	@mkdir -p $(BUILD)
 	$(SV2V) -E Assert -DFORMAL $(FV_DEFINES) --write=$(BUILD)/addrmap.v $(SRCS)
 	$(SBY) -f addrmap.sby
+
+# SYSECC_EN = 0: the power-of-two row/column split.  Never built before
+# Rev 1.7, and its decode was a cycle out of step (OPEN-18); p_recon here is
+# what catches that.
+addrmap_noecc: SRCS := $(PKG) $(RTL)/fabric/hbm4_hash.sv $(RTL)/fabric/hbm4_addr_slice.sv \
+                 $(RTL)/fe/hbm4_divc.sv $(RTL)/fe/hbm4_addr_decode.sv fv_addr_slice_miter.sv
+addrmap_noecc:
+	@mkdir -p $(BUILD)
+	$(SV2V) -E Assert -DFORMAL -DSYSECC_EN_OVERRIDE=0 $(FV_DEFINES) --write=$(BUILD)/addrmap_noecc.v $(SRCS)
+	$(SBY) -f addrmap_noecc.sby
 
 timing: SRCS := $(PKG) $(RTL)/core/hbm4_timing_engine.sv fv_timing_engine.sv
 timing:

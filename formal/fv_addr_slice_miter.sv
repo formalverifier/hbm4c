@@ -119,7 +119,9 @@ module fv_addr_slice_miter
       if (!dec_oor) begin
         p_recon   : assert ((CW'(dec_addr.row) * CW'(N_COL_DATA))
                             + CW'(dec_addr.col) == CW'(rem_d2));
-        p_col_data: assert (dec_addr.col < COL_W'(N_COL_DATA));
+        // Compared at 32 bits: with SYSECC_EN = 0, N_COL_DATA is 2^COL_W and
+        // COL_W'(N_COL_DATA) wraps to 0, which made this "col < 0" (Rev 1.7).
+        p_col_data: assert (32'(dec_addr.col) < N_COL_DATA);
       end
 
       // Bank index layout, written out LITERALLY.
@@ -143,7 +145,16 @@ module fv_addr_slice_miter
   // property above is vacuous.
   always @(posedge clk) if (f_past_valid && rst_n && dec_valid) begin
     c_in_range  : cover (!dec_oor);
-    c_out_range : cover ( dec_oor);
+  end
+
+  // With SYSECC_EN = 0 the row/column split is a power of two and every
+  // remainder is a real address, so there is no out-of-range region to reach
+  // (p_oor_exact above then proves dec_oor never fires).  The cover exists only
+  // where the region does.
+  if (SYSECC_EN != 0) begin : g_oor_cover
+    always @(posedge clk) if (f_past_valid && rst_n && dec_valid) begin
+      c_out_range : cover ( dec_oor);
+    end
   end
 
 endmodule

@@ -1,6 +1,6 @@
 # Simulation environment
 
-**Rev 1.6** · cocotb 2.0.1 + Verilator 5.050 · [verification plan](../docs/06-verification-plan.md)
+**Rev 1.7** · cocotb 2.0.1 + Verilator 5.050 · [verification plan](../docs/06-verification-plan.md)
 
 Runs one pseudo-channel slice, one stack, and the system top at reduced geometry (`-DFV_SMALL`)
 — the same configuration the formal proofs use —
@@ -65,6 +65,7 @@ PATH=../.venv/bin:$PATH make                                   # slice, reduced 
 PATH=../.venv/bin:$PATH GEOM=full make GEOM=full               # slice, production geometry
 PATH=../.venv/bin:$PATH TOPLEVEL=tb_stack_top MODULE=test_boot make   # boot sequence
 PATH=../.venv/bin:$PATH TOPLEVEL=tb_sys_top MODULE=test_system make   # system, reduced geometry
+PATH=../.venv/bin:$PATH make SYSECC=0 GEOM=full                    # any of the above, inline ECC off
 ```
 
 Every run starts with the strict lint gate (`make lint`: design and testbench at `-Wall`,
@@ -81,7 +82,7 @@ Each toplevel and geometry gets its own build directory. Sharing one means the s
 reuses the first's compiled model and fails with "cannot find root handle" — or worse, silently
 simulates the wrong top.
 
-## Results (Rev 1.6)
+## Results (Rev 1.7)
 
 | Suite | Geometry | Result |
 |---|---|---|
@@ -89,6 +90,12 @@ simulates the wrong top.
 | `test_slice.py` | reduced | 16 pass, efficiency skipped |
 | `test_boot.py` (stack) | reduced | **6/6** — MRS + PHY + PREA all reach the device |
 | `test_system.py` (system) | reduced: 2 stacks, 8 slices | **5/5** — parallel boot, failure propagation, freeze edge |
+
+**New in Rev 1.7:** `SYSECC=0` builds the inline-ECC-off configuration (`SYSECC_EN = 0`) into
+its own build directory, and `testbench.py` switches to 32 (16) data columns and no
+out-of-range region. The slice suite passes there at both geometries (the out-of-range test
+skips itself). On the Rev 1.6 decode (OPEN-18) it fails, with reads returning another block's
+data. Stack boot and system tests pass with `SYSECC=0` as well.
 
 **New in Rev 1.6:** `test_out_of_range_answered` (OPEN-13). It sends more out-of-range requests
 than there are credits, then mixes them into traffic under a random `rsp_ready`. Each must come

@@ -1,7 +1,7 @@
 # Formal Assumption Audit
 
-**Rev 1.6** · reviewed at each signoff (verification plan criterion S4). Rev 1.6 closes
-OPEN-13. Rev 1.5 closes
+**Rev 1.7** · reviewed at each signoff (verification plan criterion S4). Rev 1.7 closes
+OPEN-18. Rev 1.6 closes OPEN-13. Rev 1.5 closes
 OPEN-15, OPEN-16 and OPEN-17, **retires A10** (the design that violated it is gone, and
 `fv_nhi_target` now proves its properties without it), and adds A11 and A-CQ-1 to A-CQ-4 for
 the two new proofs. Rev 1.4 added OPEN-13 to OPEN-18 and listed A8–A10 for the first time.
@@ -250,7 +250,28 @@ the `last_bg` register, and dropped one priority encoder from the critical path.
 Trying to *prove* a claimed property is what exposed the redundancy. The original text of
 this item is kept below because the reasoning is the point.
 
-### OPEN-18 — The `SYSECC_EN = 0` decode path is misaligned
+### ~~OPEN-18~~ — CLOSED in Rev 1.7: the `SYSECC_EN = 0` decode path was misaligned
+
+**Fix:** the remainder now goes through two registers, like valid and the bank bits. The
+configuration is now built and checked:
+- `-DSYSECC_EN_OVERRIDE=0` selects it (`hbm4_pkg`).
+- The `addrmap_noecc` proof runs the address-map miter on it. Before the fix, `p_recon` failed
+  at step 4. After the fix it proves, at both geometries.
+- `make SYSECC=0` in `sim/` runs the slice suite on it. On the Rev 1.6 decode, two tests fail at
+  reduced geometry and three at production, each with reads returning data never written to
+  their block. `mutate.sh` re-inserts the short remainder for row and column, and both are
+  caught.
+
+Building it found two more problems, both fixed:
+- **The link-ECC code width followed `SYSECC_EN`.** With inline ECC off, `ECC_FIELD_W` came out
+  at 8 bits at production geometry, too narrow for the 11-bit link code on `dfi_rdcode`, and the
+  build failed lint. Reduced geometry got 16 bits and hid it. The width is now computed as if
+  inline ECC were on: 17 bits either way, and the default build is unchanged.
+- **`p_col_data` in the miter wrapped:** `COL_W'(N_COL_DATA)` is 0 when `N_COL_DATA` is a power
+  of two. See the wrapping note at the end of this file.
+
+The original text is kept below.
+
 
 In `hbm4_addr_decode`'s `g_pow2_split` branch (`SYSECC_EN = 0`), valid passes through two
 registers but the remainder through only one. Row and column therefore belong to the following
@@ -766,7 +787,7 @@ as such**.
 
 ## A recurring defect class: property arithmetic that silently wraps
 
-**Three times now** property arithmetic has wrapped:
+**Four times now** property arithmetic has wrapped:
 
 - `ROW_W'(N_ROW)` — `N_ROW` is `2^ROW_W`, so the cast truncated to 0 and `row < N_ROW`
   became `row < 0`.
@@ -778,8 +799,11 @@ as such**.
   wrapped to a consistent-looking total, and reported a spurious overflow. The sums are now
   32-bit, the in-flight count is bounded explicitly, and both depths are proof targets
   (`cmplq`, `cmplq4`).
+- Rev 1.7, `fv_addr_slice_miter`: `COL_W'(N_COL_DATA)`. With `SYSECC_EN = 0`, `N_COL_DATA`
+  is 2^`COL_W`, so the cast wraps to 0 and `col < N_COL_DATA` became `col < 0`. It was
+  invisible for as long as nothing built that configuration. It is now compared at 32 bits.
 
-All three failed loudly, which is the only reason they were caught. The third shows the
+All four failed loudly, which is the only reason they were caught. The third shows the
 other hazard: **a proof at one configuration that closes is not evidence that the invariants are
 right.** A property whose constant
 wraps the *other* way would pass vacuously and never be noticed. **Widen before adding, and

@@ -1,6 +1,6 @@
 # 01 — Product Overview
 
-**HBM4 Memory Controller IP · Rev 1.6**
+**HBM4 Memory Controller IP · Rev 1.7**
 
 A configurable, synthesizable HBM4 memory controller for bandwidth-first accelerators —
 GPUs, NPUs, and tensor engines that need every byte per second the stack can deliver.
@@ -201,12 +201,13 @@ cross-check is not yet in the repository.
 
 ## 8. Maturity
 
-**Rev 1.6 is implemented, and verified with the gaps stated below.** The RTL exists (32
+**Rev 1.7 is implemented, and verified with the gaps stated below.** The RTL exists (32
 modules and 2 packages), is lint-clean at production and reduced geometry, elaborates at full
-256-pseudo-channel scale, and is covered by 46 formal proof tasks and by simulation: 17 slice
+256-pseudo-channel scale, and is covered by 48 formal proof tasks and by simulation: 17 slice
 tests, 6 stack-boot tests, and 5 system-level boot and control tests at reduced geometry. Five
-specified modules are not integrated (item 6 below). Every defect the Rev 1.4 review found in
-the request and response path is fixed (items 7 and 8).
+specified modules are not integrated (item 6 below). Every RTL defect the Rev 1.4 review found
+is fixed (items 7 and 8, and in Rev 1.7 the `SYSECC_EN = 0` decode). Both values of `SYSECC_EN`
+are built and verified.
 
 What it is *not* yet: silicon-ready. See the verification status table below for the
 distinction, which matters more than the revision number.
@@ -220,14 +221,14 @@ pressure eases and the ECC field width doubles. Confirm this first.
 
 ## Verification status at a glance
 
-**Rev 1.6.** Stated so an evaluator does not have to reconstruct it from the release notes.
+**Rev 1.7.** Stated so an evaluator does not have to reconstruct it from the release notes.
 
 | Evidence | Status |
 |---|---|
 | Lint (Verilator `-Wall`) | `hbm4_sys_top` clean (0 diagnostics) at production geometry (256 slices) and at reduced geometry; 32 modules + 2 packages |
 | Instantiation check | **fails**: five modules not integrated (item 6 below) |
-| Formal (SymbiYosys) | 22 blocks, 46/46 proof tasks pass, 98-mutation coverage harness. 5 blocks prove modules that are not instantiated; 7 modules, including `hbm4_pc_slice`, `hbm4_stack_top` and `hbm4_sys_top`, have no proof |
-| Simulation — slice | 17/17 at production geometry, including every-request-answered, `rsp_ready` back-pressure and same-block RAW and out-of-range tests with a read-data scoreboard |
+| Formal (SymbiYosys) | 22 blocks, 48/48 proof tasks pass (the address map with inline ECC on and off), 100-mutation coverage harness. 5 blocks prove modules that are not instantiated; 7 modules, including `hbm4_pc_slice`, `hbm4_stack_top` and `hbm4_sys_top`, have no proof |
+| Simulation — slice | 17/17 at production geometry, including every-request-answered, `rsp_ready` back-pressure and same-block RAW and out-of-range tests with a read-data scoreboard; the same suite also passes with inline ECC off (`SYSECC=0`) |
 | Simulation — stack boot | 6/6 at reduced geometry |
 | Simulation — system | 5/5 at reduced geometry (2 stacks, 8 slices), boot and control only; the 256-slice system has **never been simulated** |
 | Synthesis | area + logic depth measured; **no signed timing** |

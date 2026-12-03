@@ -78,15 +78,22 @@ module hbm4_addr_decode
     assign div_col = COL_W'(r);
   end else begin : g_pow2_split
     // No ECC: the column count is a power of two and this is a pure bit
-    // select.  Still two registers deep, to keep the pipeline depth constant.
-    logic            v_q;
-    logic [REM_W-1:0] rem_q;
+    // select.  Still two registers deep, to keep the pipeline depth constant --
+    // and the remainder must be two deep TOO.  Until Rev 1.7 it went through
+    // one register while valid (and the bank bits, below) went through two, so
+    // row and column belonged to the NEXT request: every access went to the
+    // right bank and the wrong row/column (OPEN-18).  Nothing caught it because
+    // nothing had ever built SYSECC_EN = 0; the addrmap_noecc proof now does.
+    logic             v_q;
+    logic [REM_W-1:0] rem_q1, rem_q2;
     always_ff @(posedge clk) begin
       if (!rst_n) begin v_q <= 1'b0; div_valid <= 1'b0; end
-      else        begin v_q <= in_valid; div_valid <= v_q; rem_q <= rem; end
+      else        begin v_q <= in_valid; div_valid <= v_q; end
+      rem_q1 <= rem;
+      rem_q2 <= rem_q1;
     end
-    assign div_col = rem_q[0 +: COL_W];
-    assign div_row = ROW_W'(rem_q[COL_W +: (REM_W - COL_W)]);
+    assign div_col = rem_q2[0 +: COL_W];
+    assign div_row = ROW_W'(rem_q2[COL_W +: (REM_W - COL_W)]);
     assign div_oor = 1'b0;   // power-of-two split: every encodable value exists
   end
 

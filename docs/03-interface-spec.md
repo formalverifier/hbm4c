@@ -1,6 +1,6 @@
 # 03 — Interface Specification
 
-**HBM4 Memory Controller · Rev 1.6**
+**HBM4 Memory Controller · Rev 1.7**
 
 Signal-level definition of every controller boundary, with timing diagrams. This is the
 document to hand to whoever writes the fabric adapter, the PHY glue, or the driver.

@@ -1,6 +1,6 @@
 # HBM4 Memory Controller IP — Documentation
 
-**Rev 1.6** · configurable HBM4 controller for bandwidth-first accelerators
+**Rev 1.7** · configurable HBM4 controller for bandwidth-first accelerators
 · 8.19 TB/s raw · 256 pseudo-channels · fully open-source verification flow
 
 ---
@@ -107,7 +107,7 @@ Only Python 3 is needed — no Node, no drawio CLI, no wavedrom install.
 
 ## Project state
 
-**Rev 1.6 is implemented, and verified with the gaps stated here.** 32 SystemVerilog modules
+**Rev 1.7 is implemented, and verified with the gaps stated here.** 32 SystemVerilog modules
 and 2 packages, lint-clean at `-Wall` at production geometry (the full 256-pseudo-channel
 system) and at reduced geometry. **Five specified modules are not instantiated**, so their
 features are absent from the design: `hbm4_csr` (the APB register block: there is no register
@@ -119,12 +119,12 @@ ECC), `hbm4_ecc_init` (ECC initialisation), `hbm4_err_log` (error log) and `hbm4
 |---|---|
 | Lint (Verilator `-Wall`) | **clean** at production geometry (256 slices) and at reduced geometry |
 | Instantiation check | **fails** while the five modules above are unconnected |
-| Formal (SymbiYosys) | 22 blocks, **46/46 proof tasks pass**, 98-mutation coverage harness; 5 of the blocks prove unconnected modules |
+| Formal (SymbiYosys) | 22 blocks, **48/48 proof tasks pass**, 100-mutation coverage harness; 5 of the blocks prove unconnected modules |
 | Simulation — slice | **17/17** at production geometry |
 | Simulation — stack boot | **6/6** at reduced geometry |
 | Simulation — system | **5/5** at reduced geometry (2 stacks, 8 slices), boot and control only; the 256-slice system has **never been simulated** |
 | Synthesis | area and logic depth measured; **no signed timing** |
-| Known defects | none open in the request/response path. **Fixed in Rev 1.6:** out-of-range requests unanswered (OPEN-13). **Fixed in Rev 1.5:** stale read with two queued writes to a block (OPEN-15), lost responses under `rsp_ready` stall (OPEN-16), lost write acks under mixed traffic (OPEN-17) |
+| Known defects | none known in the RTL (`make -C syn` still counts loops in a stale log; use `make -C syn check`). **Fixed in Rev 1.7:** the `SYSECC_EN = 0` decode (OPEN-18). **Fixed in Rev 1.6:** out-of-range requests unanswered (OPEN-13). **Fixed in Rev 1.5:** stale read with two queued writes to a block (OPEN-15), lost responses under `rsp_ready` stall (OPEN-16), lost write acks under mixed traffic (OPEN-17) |
 
 **Before committing to this IP, read [01 §Verification status](01-product-overview.md) and
 [formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md).** The short version: 1 GHz operation is not
@@ -166,7 +166,7 @@ rtl/           31 SystemVerilog modules + 2 packages, lint-clean at -Wall
   ras/         inline ECC, scrub, error log, link ECC -- only link ECC is integrated
   global/      CSR, power, boot sequencer + script ROM, supervisor -- CSR not integrated
   slice/       pseudo-channel slice, stack top, system top
-formal/        22 SymbiYosys proof wrappers + 98-mutation coverage harness
+formal/        22 SymbiYosys proof wrappers + 100-mutation coverage harness
   SCALING.md   why reduced-geometry results transfer -- and where they do not
   ASSUMPTIONS.md   every assumption and open item, stated plainly
 sim/           cocotb 2.0.1 + Verilator 5.050, independent JEDEC timing checker

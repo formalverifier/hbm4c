@@ -1,0 +1,22 @@
+# Address map with SYSECC_EN = 0 (built with -DSYSECC_EN_OVERRIDE=0).  Same miter
+# as addrmap.sby; the power-of-two split path of hbm4_addr_decode.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 8
+cover: mode cover
+cover: depth 8
+multiclock off
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal addrmap_noecc.v
+prep -top fv_addr_slice_miter
+
+[files]
+build/addrmap_noecc.v

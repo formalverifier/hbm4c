@@ -128,6 +128,19 @@ mutate "decode: out-of-range detection removed" ../rtl/fe/hbm4_addr_decode.sv \
   "assign div_oor = (q >= QW'(N_ROW));" \
   "assign div_oor = 1'b0;" addrmap
 
+# SYSECC_EN = 0 (Rev 1.7, OPEN-18): the power-of-two split must keep row and
+# column in step with valid and the bank bits.  The first mutation IS the
+# Rev 1.6 RTL: the remainder one register short.  Only addrmap_noecc builds
+# this path; the default addrmap proof cannot see it at all.
+mutate "decode (SYSECC_EN=0): column a stage early (the Rev 1.6 OPEN-18 bug)" \
+  ../rtl/fe/hbm4_addr_decode.sv \
+  "    assign div_col = rem_q2[0 +: COL_W];" \
+  "    assign div_col = rem_q1[0 +: COL_W];" addrmap_noecc
+
+mutate "decode (SYSECC_EN=0): row a stage early" ../rtl/fe/hbm4_addr_decode.sv \
+  "    assign div_row = ROW_W'(rem_q2[COL_W +: (REM_W - COL_W)]);" \
+  "    assign div_row = ROW_W'(rem_q1[COL_W +: (REM_W - COL_W)]);" addrmap_noecc
+
 mutate "decode: bank groups swapped" ../rtl/pkg/hbm4_pkg.sv \
   "return bank_t'({ba, bg});" \
   "return bank_t'({bg, ba});" addrmap

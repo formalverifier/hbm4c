@@ -1,6 +1,6 @@
 # 08 — Compliance Matrix
 
-**HBM4 Memory Controller · Rev 1.6**
+**HBM4 Memory Controller · Rev 1.7**
 
 What this controller claims, what it does not, and every value that must be confirmed before
 you can sign off. Written to be handed to a customer's verification lead unedited.
@@ -227,7 +227,7 @@ Copy into your project and fill in:
 | Gate-level timing | **Not covered by the open-source flow** | STA + `eqy` equivalence; vendor tools if available |
 
 **Superseded at Rev 1.0.** The rows above were written when no RTL existed and every entry read
-"planned." RTL now exists and much of it is verified — see the **Rev 1.6 evidence status**
+"planned." RTL now exists and much of it is verified — see the **Rev 1.7 evidence status**
 table below. It supersedes the planning language above (and the Rev 1.0 table after it), and
 separates what is *measured* from what is merely *derived*.
 
@@ -236,9 +236,10 @@ makes the evidence table checkable.
 
 ---
 
-## Rev 1.6 — evidence status
+## Rev 1.7 — evidence status
 
-Re-established for Rev 1.6: every row was re-run or re-measured on the Rev 1.6 RTL.
+Re-established for Rev 1.7: every row was re-run or re-measured on the Rev 1.7 RTL. Area and
+timing carry over from Rev 1.6: the default netlist is unchanged.
 
 | Claim | Evidence | Strength |
 |---|---|---|
@@ -252,10 +253,11 @@ Re-established for Rev 1.6: every row was re-run or re-measured on the Rev 1.6 R
 | No state survives reset | power-on and mid-operation both tested, one slice | **measured** |
 | Lint | Verilator `-Wall`, `hbm4_sys_top`, clean at production and at reduced geometry | **measured** |
 | Timing-engine and address-path correctness | unbounded proofs, re-run at production geometry (`FV_DEFINES=`) | **proved** |
-| Block proofs | 22 blocks, 46/46 tasks pass at reduced geometry; 98/98 mutations caught. Five blocks prove modules that are not instantiated | **proved** |
+| Block proofs | 22 blocks, 48/48 tasks pass at reduced geometry; 100/100 mutations caught. Five blocks prove modules that are not instantiated | **proved** |
 | Write data stored per transaction | `test_write_data_tag_independence`, `test_write_read_data`. The pool's index exports and the RAM alone are BMC-checked (OPEN-12); no proof covers the slice wiring (OPEN-14) | **measured** |
 | Refresh legality (never to an open bank) | `p_ref_bank_closed`, `p_rfm_bank_closed` | **proved** |
-| Address slice matches controller decode | formal miter, re-run at production geometry | **proved** |
+| Address slice matches controller decode | formal miter, re-run at production geometry, with inline ECC on (`addrmap`) and off (`addrmap_noecc`, Rev 1.7; OPEN-18) | **proved** |
+| `SYSECC_EN = 0` build works | lint-clean at both geometries; slice suite passes with `SYSECC=0` at both (fails on the Rev 1.6 decode); stack boot and system pass | **measured** |
 | SEC-DED(266,256) codec | behaviour proved at 32 bits + exhaustive H-matrix check at 256. Used by link ECC; inline ECC is not integrated | **proved (structurally)** |
 | No combinational loops | `check -assert` | **proved** |
 | 1 GHz operation | **2200 ps on ASAP7 as shipped** (Rev 1.5: 2406 ps, Rev 1.4: 2334 ps; single runs of this flow vary by ~±200 ps with netlist structure), no wire delay | **FAILS — ~2.2–2.4× over budget** |
@@ -272,7 +274,7 @@ Re-established for Rev 1.6: every row was re-run or re-measured on the Rev 1.6 R
 **The rows marked FAILS, NOT and partly are what stands between this and a tapeout-ready
 deliverable.**
 
-## Rev 1.0 — evidence status (superseded by the Rev 1.6 table above)
+## Rev 1.0 — evidence status (superseded by the Rev 1.7 table above)
 
 Each claim below is marked with what actually backs it, so a reviewer can tell a measured
 result from a derived one.

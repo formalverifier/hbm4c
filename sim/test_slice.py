@@ -876,7 +876,7 @@ async def test_rsp_backpressure_random(dut):
                   f"cycles, longest ack wait {st['age_max']}")
 
 
-@cocotb.test()
+@cocotb.test(skip=(os.environ.get("SYSECC", "1") == "0"))
 async def test_out_of_range_answered(dut):
     """OPEN-13: a request beyond capacity is answered with rsp_err = 3.
 
