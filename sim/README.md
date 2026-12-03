@@ -1,6 +1,6 @@
 # Simulation environment
 
-**Rev 1.5** · cocotb 2.0.1 + Verilator 5.050 · [verification plan](../docs/06-verification-plan.md)
+**Rev 1.6** · cocotb 2.0.1 + Verilator 5.050 · [verification plan](../docs/06-verification-plan.md)
 
 Runs one pseudo-channel slice, one stack, and the system top at reduced geometry (`-DFV_SMALL`)
 — the same configuration the formal proofs use —
@@ -23,7 +23,7 @@ PATH=../.venv/bin:$PATH MODULE=test_debug make    # command-trace debug
 | `hbm4_dram_model.py` | DRAM model + **independent** JEDEC timing checker |
 | `testbench.py` | slice environment: NHI driver (credits, handshake-accurate collection, optional `rsp_ready` pattern, strict response checking), DFI monitor, read-return path (optionally returning the DRAM model's data with a correct link-ECC code) |
 | `sys_testbench.py` | stack and system environment |
-| `test_slice.py` | slice tests (16) |
+| `test_slice.py` | slice tests (17) |
 | `test_boot.py`, `test_system.py` | stack boot (6) and system boot and control (5) |
 | `test_debug.py` | command-trace debug aid, not a test |
 
@@ -81,14 +81,20 @@ Each toplevel and geometry gets its own build directory. Sharing one means the s
 reuses the first's compiled model and fails with "cannot find root handle" — or worse, silently
 simulates the wrong top.
 
-## Results (Rev 1.5)
+## Results (Rev 1.6)
 
 | Suite | Geometry | Result |
 |---|---|---|
-| `test_slice.py` | production | **16/16** — incl. 98.8% column-bus utilisation, colliding-tag writes byte-exact, every request answered under `rsp_ready` back-pressure |
-| `test_slice.py` | reduced | 15 pass, efficiency skipped |
+| `test_slice.py` | production | **17/17** — incl. 98.8% column-bus utilisation, colliding-tag writes byte-exact, every request answered under `rsp_ready` back-pressure |
+| `test_slice.py` | reduced | 16 pass, efficiency skipped |
 | `test_boot.py` (stack) | reduced | **6/6** — MRS + PHY + PREA all reach the device |
 | `test_system.py` (system) | reduced: 2 stacks, 8 slices | **5/5** — parallel boot, failure propagation, freeze edge |
+
+**New in Rev 1.6:** `test_out_of_range_answered` (OPEN-13). It sends more out-of-range requests
+than there are credits, then mixes them into traffic under a random `rsp_ready`. Each must come
+back with `rsp_err = 3`, the right `rsp_wack`, and no data. In strict mode the driver expects
+that for every block at or past `OOR_BASE` (`sim/testbench.py`). On Rev 1.5 RTL it fails at both
+geometries: the credits run out and the bounded send times out.
 
 **New in Rev 1.5**, each failing on Rev 1.4 RTL at both geometries:
 
@@ -124,8 +130,6 @@ another write's data at reduced geometry, and 19 of 36 at production geometry.
 
 - System tests cover boot and control only, at reduced geometry; **no data traffic runs at
   system level**, and the 256-slice production system has never been simulated.
-- Out-of-range requests get no response and leak a credit (formal/ASSUMPTIONS.md OPEN-13).
-  No test covers them yet.
 - The read-reservation gate cannot run out at reduced geometry, because 4 credits never fill a
   32-slot read queue. It is exercised at production geometry only.
 - The embedded `` `ifdef FORMAL `` assertions in the RTL are not compiled into simulation (no

@@ -1,13 +1,33 @@
 # Synthesis — area and timing-plausibility evidence
 
-**Rev 1.5** · Yosys 0.68, sv2v 0.0.13 · generic `abc -g simple` mapping and ASAP7 ·
+**Rev 1.6** · Yosys 0.68, sv2v 0.0.13 · generic `abc -g simple` mapping and ASAP7 ·
 `make -C syn`, `yosys sta.ys`
 
 Until this existed the design had been through Verilator lint and forty formal proofs and
 **had never been synthesized**. The entire architecture is justified by a 1 ns core clock
 (docs/02 §3); that number was an assumption with nothing behind it.
 
-## Rev 1.5 re-measurement — read this first
+## Rev 1.6 — small delta, and a warning about noise
+
+Rev 1.6 answers out-of-range requests with `rsp_err = 3` (OPEN-13). That adds a write flag and
+a fault flag to each of the 64 no-data queue entries, and a second write port.
+
+| Metric | Rev 1.5 | **Rev 1.6** |
+|---|---:|---:|
+| Flops per pseudo-channel | 40 380 | **40 508** |
+| Cells, flattened generic mapping | 264 363 | **269 385** |
+| Longest path, 2-input gate levels | 136 | **137** |
+| ASAP7 area per pseudo-channel | 25 044 µm² | **25 107 µm²** |
+| ASAP7 critical path, as shipped | 2406 ps | **2200 ps** |
+
+**The 206 ps drop is not a real improvement.** No path got shorter: the change only adds logic
+off the issue path. abc's restructuring (`dch`, `nf`, sizing) responds to small netlist
+differences, and a single run of this flow moves by roughly ±200 ps. So Rev 1.5's +72 ps over
+Rev 1.4 was also inside the noise. The honest reading of the slice is **2.2–2.4 ns**, and
+**1 GHz fails by ~2.2–2.4×**. A figure that matters to a decision should be taken as the
+spread of several runs, or from a real STA flow with a floorplan.
+
+## Rev 1.5 re-measurement
 
 Re-run on the Rev 1.5 RTL (production geometry). Rev 1.5 adds the completion queue that makes
 `rsp_ready` back-pressure safe (OPEN-16, OPEN-17) and per-entry pending-write counts in the
@@ -200,8 +220,8 @@ merged into one liberty for `abc -liberty`.
 
 ## Headline: the design does not close at 1 GHz
 
-> **Rev 1.5:** as shipped, the critical path is **2406 ps** (Rev 1.4: 2334 ps; see the top of
-> this file). The table below is the Rev 1.1 measurement, without the write buffer or the
+> **Rev 1.6:** as shipped, the critical path measured **2200 ps** (Rev 1.5: 2406 ps, Rev 1.4:
+> 2334 ps; single runs vary by ~±200 ps, see the top of this file). The table below is the Rev 1.1 measurement, without the write buffer or the
 > write-data RAM.
 
 | Metric | Value |

@@ -1,6 +1,7 @@
 # Formal Assumption Audit
 
-**Rev 1.5** · reviewed at each signoff (verification plan criterion S4). Rev 1.5 closes
+**Rev 1.6** · reviewed at each signoff (verification plan criterion S4). Rev 1.6 closes
+OPEN-13. Rev 1.5 closes
 OPEN-15, OPEN-16 and OPEN-17, **retires A10** (the design that violated it is gone, and
 `fv_nhi_target` now proves its properties without it), and adds A11 and A-CQ-1 to A-CQ-4 for
 the two new proofs. Rev 1.4 added OPEN-13 to OPEN-18 and listed A8–A10 for the first time.
@@ -174,8 +175,8 @@ if (cmpl_valid) assume (n_cmpl < n_accepted);
 **Status: checked in simulation, not proved.** No proof covers `hbm4_pc_slice` (OPEN-14).
 Since Rev 1.5 the slice tests check it directly: in strict mode (`sim/testbench.py`) every
 response must answer exactly one outstanding request of the right kind, so an invented or
-duplicated completion fails the test. The slice can still complete fewer than it was given
-for out-of-range requests (OPEN-13), which this assumption does not exclude.
+duplicated completion fails the test. Since Rev 1.6 the slice completes every request it was
+given, out-of-range ones included (OPEN-13).
 
 ## ~~A10~~ — RETIRED in Rev 1.5: the core never offers a completion the NHI cannot take
 
@@ -224,7 +225,7 @@ that an issuing write hits its own entry, which fails if the counts and the pool
 | A-CQ-1 | A read issues only while `rd_room` | `g_rd_ok` in `hbm4_pc_slice` is masked by `cq_rd_room` |
 | A-CQ-2 | A read and a write never issue in the same cycle | One column command per cycle, and `dir` picks which |
 | A-CQ-3 | Read data returns only for issued reads | `hbm4_rd_ptr_fifo` pushes on the same `rd_issue` and masks `rd_valid` while empty |
-| A-CQ-4 | At most `TQ_DEPTH` completions are owed at once | Each owed completion is an NHI-outstanding request: P-NHI-1 under A8 (host rule H1) |
+| A-CQ-4 | At most `TQ_DEPTH` completions are owed at once, access faults included (Rev 1.6) | Each owed completion is an NHI-outstanding request, and a faulted one holds its credit until answered: P-NHI-1 under A8 (host rule H1) |
 
 **Status: each holds by construction in the slice, not proved** (OPEN-14). A-CQ-1 and A-CQ-4
 are also asserted in the slice as `a_cq_no_overflow`, which no proof compiles. The simulation
@@ -368,7 +369,21 @@ Rev 1.4 does not rely on `a_pool_has_room`: the write-data store is gated by
 **To close:** a `dir_fsm` proof (P-DIR-*, `a_burst_bounded`), and either a slice-level proof or
 running the embedded assertions in simulation (Verilator `--assert`).
 
-### OPEN-13 — Out-of-range requests are dropped without a response
+### ~~OPEN-13~~ — CLOSED in Rev 1.6: out-of-range requests were dropped without a response
+
+**Fix:** the slice answers a request whose address decodes beyond capacity in the cycle its
+decode finishes. The answer is `rsp_err = 3`: a write as a wack, a read with zero data. It goes
+through `hbm4_cmpl_queue`'s no-data queue (formerly the write-ack queue, now `{tag, wr, fault}`
+per entry), which takes two arrivals per cycle, because a fault can coincide with a write's
+ack. A faulted request holds its credit until answered, so the queue's `TQ_DEPTH` depth still
+cannot overflow (A-CQ-4). `fv_cmpl_queue` checks the no-data queue against a shadow kept from
+the interface: every ack and fault comes out once, in order, with its own tag, write flag and
+status. `test_out_of_range_answered` sends more out-of-range requests than there are credits,
+then mixes them into traffic under a random `rsp_ready`. On Rev 1.5 it fails at both
+geometries: the host runs out of credits and the send times out.
+
+The original text is kept below.
+
 
 A request whose block address decodes beyond capacity (`dec_oor` in `hbm4_pc_slice`) is not
 allocated and never completed. The NHI counted it as outstanding on acceptance, so **its credit

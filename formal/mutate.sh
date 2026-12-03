@@ -394,8 +394,8 @@ mutate "cmplq: a read that cannot fall through is dropped (OPEN-16 class)" $CQ \
   "assign rq_push = rd_valid && !rq_empty;" cmplq
 
 mutate "cmplq: an ack that collides with a returning read is dropped (OPEN-17 class)" $CQ \
-  "assign wq_push = wk_valid;" \
-  "assign wq_push = wk_valid && !rd_valid;" cmplq
+  "assign wq_n    = 2'(wk_valid) + 2'(flt_valid);" \
+  "assign wq_n    = 2'(wk_valid && !rd_valid) + 2'(flt_valid);" cmplq
 
 mutate "cmplq: an arriving read overtakes queued reads" $CQ \
   "    end else if (!rq_empty) begin" \
@@ -426,10 +426,30 @@ mutate "cmplq: read write pointer does not wrap at a non-power-of-two depth" $CQ
   "rq_wp <= RA'(rq_wp + 1'b1);" cmplq
 
 mutate "cmplq: an ack is presented with stale read status" $CQ \
-  "      cmpl_err  = 2'd0;
-    end else if (!rq_empty) begin" \
-  "      cmpl_err  = rq_err[rq_rp];
-    end else if (!rq_empty) begin" cmplq
+  "cmpl_err  = wq_flt[wq_rp] ? 2'd3 : 2'd0;" \
+  "cmpl_err  = wq_flt[wq_rp] ? 2'd3 : rq_err[rq_rp];" cmplq
+
+# Access faults (Rev 1.6, OPEN-13): an out-of-range request must be answered,
+# once, as a fault, with its own tag and kind.
+mutate "cmplq: an access fault is reported as success" $CQ \
+  "assign wq_flt0 = !wk_valid;" \
+  "assign wq_flt0 = 1'b0;" cmplq
+
+mutate "cmplq: a fault arriving with a write ack is not stored" $CQ \
+  "if (wq_n == 2'd2) begin                 // the fault, behind the ack" \
+  "if (1'b0) begin" cmplq
+
+mutate "cmplq: a read fault is answered as a write ack" $CQ \
+  "assign wq_wr0  = wk_valid ? 1'b1   : flt_wr;" \
+  "assign wq_wr0  = wk_valid ? 1'b1   : 1'b1;" cmplq
+
+mutate "cmplq: two arrivals in one cycle counted as one" $CQ \
+  "wq_cnt <= wq_cnt + ((wq_fits) ? (WA+1)'(wq_n) : '0) - (WA+1)'(wk_out);" \
+  "wq_cnt <= wq_cnt + ((wq_fits) ? (WA+1)'(wq_n != 2'd0) : '0) - (WA+1)'(wk_out);" cmplq
+
+mutate "cmplq: the second arrival lands on the first one's slot" $CQ \
+  "assign wq_wp1  = wq_next(wq_wp);" \
+  "assign wq_wp1  = wq_wp;" cmplq
 
 # --- read-pointer FIFO -----------------------------------------------------
 # This FIFO decides which transaction each returning read belongs to.  Get it

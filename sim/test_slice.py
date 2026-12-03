@@ -9,9 +9,9 @@ why it is here and why it checks state rather than just "nothing exploded".
 import os
 import random
 import cocotb
-from cocotb.triggers import RisingEdge, FallingEdge, ClockCycles
+from cocotb.triggers import RisingEdge, FallingEdge, ClockCycles, with_timeout
 
-from testbench import setup, N_BANK, N_COL_DATA, TQ_DEPTH, TAG_W
+from testbench import setup, N_BANK, N_COL_DATA, TQ_DEPTH, TAG_W, OOR_BASE, BLK_MAX
 from hbm4_dram_model import TimingViolation
 
 
@@ -633,6 +633,9 @@ def _scoreboard(answered):
     G2: write acks for one block come back in the order the writes were sent.
     Returns (violations, last write value per block)."""
     bad, writes, last = [], {}, {}
+    # Out-of-range requests never reach the device (they are answered as access
+    # faults, checked in NhiDriver._check), so they take no part here.
+    answered = [a for a in answered if a[2] < OOR_BASE]
     for (tag, is_w, blk, wdata, seq, data) in sorted(answered, key=lambda a: a[4]):
         if is_w:
             writes.setdefault(blk, []).append((seq, wdata))
@@ -871,3 +874,65 @@ async def test_rsp_backpressure_random(dut):
                   f"60% rsp_ready: all answered; read queue peak {st['rdq_max']}, "
                   f"ack queue peak {st['wkq_max']}, reads gated {st['room_low']} "
                   f"cycles, longest ack wait {st['age_max']}")
+
+
+@cocotb.test()
+async def test_out_of_range_answered(dut):
+    """OPEN-13: a request beyond capacity is answered with rsp_err = 3.
+
+    Until Rev 1.6 it was neither allocated nor completed: no response, its tag
+    never answered, and its credit never came back, so after TQ_DEPTH of them the
+    port had no credits left. The first phase sends more out-of-range requests
+    than there are credits, so on old RTL the host runs out and the bounded send
+    times out instead of hanging the run.
+
+    The second phase mixes them into real traffic under a random rsp_ready with
+    stalls: a fault is detected at the end of address decode, so it can arrive in
+    the same cycle as a write's ack, and both must be queued.
+    """
+    drv, mon, model, rdret = await setup(dut)
+    rdret.from_model = True
+    drv.strict = True
+    viol, st = [], _new_stats()
+    cocotb.start_soon(_watch(dut, viol, st))
+    rng = random.Random(1313)
+
+    n1 = TQ_DEPTH + 8
+    for i in range(n1):
+        await with_timeout(
+            drv.send(is_write=bool(i & 1), blk=rng.randrange(OOR_BASE, BLK_MAX + 1),
+                     data=rng.getrandbits(256)), 20000, "ns")
+
+    rr = random.Random(31)
+    state = {"stall": 0}
+
+    def ready():
+        if state["stall"] > 0:
+            state["stall"] -= 1
+            return False
+        if rr.random() < 0.01:
+            state["stall"] = rr.randrange(30, 300)
+            return False
+        return rr.random() < 0.7
+
+    drv.ready_fn = ready
+    n2 = 300
+    for _ in range(n2):
+        r = rng.random()
+        blk = rng.randrange(OOR_BASE, BLK_MAX + 1) if r < 0.15 else \
+            rng.randrange(0, 8) if r < 0.4 else rng.randrange(0, N_BANK * N_COL_DATA)
+        await with_timeout(
+            drv.send(is_write=rng.random() < 0.5, blk=blk, data=rng.getrandbits(256)),
+            20000, "ns")
+    drv.ready_fn = None
+
+    n = n1 + n2
+    await _wait_answered(dut, drv, n)
+    _assert_all_answered(dut, drv, model, viol, n)
+    faults = [a for a in drv.answered if a[2] >= OOR_BASE]
+    n_fw = sum(1 for a in faults if a[1])
+    assert len(faults) > n1 and 0 < n_fw < len(faults), \
+        f"the test did not exercise faults: {len(faults)} answered, {n_fw} writes"
+    dut._log.info(f"{len(faults)} out-of-range requests ({n_fw} writes) answered as "
+                  f"access faults among {n} requests; all credits back; no-data "
+                  f"queue peaked at {st['wkq_max']}")

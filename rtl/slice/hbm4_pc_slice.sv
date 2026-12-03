@@ -529,6 +529,8 @@ module hbm4_pc_slice
   logic [CQ_WA:0]                          cq_wkq_cnt;
   logic [CQ_WA-1:0]                        cq_wkq_rptr;
   logic [TQ_DEPTH-1:0][TAG_W-1:0]          cq_wkq_tag;
+  logic [TQ_DEPTH-1:0]                     cq_wkq_wr, cq_wkq_flt;
+  logic                                    cq_nd_sel;
   logic [CQ_GW-1:0]                        cq_wk_age;
 
   hbm4_cmpl_queue #(
@@ -539,12 +541,17 @@ module hbm4_pc_slice
     .rd_room  (cq_rd_room),
     .rd_valid (lecc_valid), .rd_tag (rd_tag), .rd_data (lecc_data), .rd_err (lecc_err),
     .wk_valid (col_fire && (dir == DIR_WRITE)), .wk_tag (issue_tag),
+    // An out-of-range request is answered here, with rsp_err = 3, in the cycle
+    // its decode finishes (OPEN-13): it is never allocated, so nothing else
+    // would ever complete it, and its credit would never come back.
+    .flt_valid (dec_valid && dec_oor), .flt_tag (dw_tag[1]), .flt_wr (dw_wr[1]),
     .cmpl_valid (cmpl_valid), .cmpl_tag (cmpl_tag), .cmpl_wr (cmpl_wr),
     .cmpl_data (cmpl_data), .cmpl_err (cmpl_err), .cmpl_ready (cmpl_ready),
     .overflow_err (cq_overflow),
     .dbg_rd_resv (cq_resv), .dbg_rdq_cnt (cq_rdq_cnt), .dbg_rdq_rptr (cq_rdq_rptr),
     .dbg_rdq_tag (cq_rdq_tag), .dbg_rdq_data (cq_rdq_data), .dbg_rdq_err (cq_rdq_err),
     .dbg_wkq_cnt (cq_wkq_cnt), .dbg_wkq_rptr (cq_wkq_rptr), .dbg_wkq_tag (cq_wkq_tag),
+    .dbg_wkq_wr (cq_wkq_wr), .dbg_wkq_flt (cq_wkq_flt), .dbg_nd_sel (cq_nd_sel),
     .dbg_wk_age (cq_wk_age)
   );
 
@@ -581,7 +588,7 @@ module hbm4_pc_slice
                    wb_dbg_valid, wb_dbg_tag, wb_dbg_be_full, wb_dbg_hash, wb_dbg_cnt,
                    rdfifo_limit, lecc_retry, lecc_out_idx, lecc_retry_idx, lecc_retries,
                    cq_resv, cq_rdq_cnt, cq_rdq_rptr, cq_rdq_tag, cq_rdq_data, cq_rdq_err,
-                   cq_wkq_cnt, cq_wkq_rptr, cq_wkq_tag, cq_wk_age,
+                   cq_wkq_cnt, cq_wkq_rptr, cq_wkq_tag, cq_wkq_wr, cq_wkq_flt, cq_nd_sel, cq_wk_age,
                    dbg_raa, issue_addr, bk_st[0]};
   /* verilator lint_on UNUSEDSIGNAL */
 

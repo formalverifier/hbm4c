@@ -25,7 +25,56 @@ hash, and the formal property set are coupled by design.
 
 ---
 
-## Rev 1.5 — current
+## Rev 1.6 — current
+
+**Status: a request addressed beyond capacity is now answered, with `rsp_err = 3`, instead of
+being dropped (OPEN-13). With that, every defect the Rev 1.4 review found in the request and
+response path is fixed. OPEN-14 (no proof of the slice) and OPEN-18 (`SYSECC_EN = 0` decode)
+stay open.**
+
+### Out-of-range requests: an access fault, not silence
+
+A request whose block address decodes beyond the device's capacity was never allocated and
+never completed. The NHI had counted it as outstanding, so its tag never answered and its
+credit never came back. After `TQ_DEPTH` of them a port had no credits left and stopped for
+good. `rsp_err = 3` ("access fault") was specified for this case and never generated.
+
+The slice now answers such a request in the cycle its address decode finishes: `rsp_err = 3`,
+`rsp_wack` set for a write, zero data for a read. Nothing reaches the DRAM. The answer goes
+through `hbm4_cmpl_queue`. Its write-ack queue becomes the queue for every completion without
+data, `{tag, wr, fault}` per entry, and it takes two arrivals per cycle, because a fault can
+be detected in the same cycle a write's ack arrives. Capacity is unchanged: a faulted request
+holds its credit until its answer leaves, like any other request, so `TQ_DEPTH` entries still
+cannot overflow.
+
+### Verification
+
+* **`test_out_of_range_answered`** sends `TQ_DEPTH` + 8 out-of-range requests back to back,
+  then 300 mixed requests with 15% out of range under a random `rsp_ready` with stalls. Every
+  fault must come back with `rsp_err = 3`, the right `rsp_wack` and no data. At production
+  geometry that is 109 faults, with the no-data queue reaching 60 of 64. On Rev 1.5 it fails at
+  both geometries: the credits run out after `TQ_DEPTH` requests, and the bounded send times out.
+* **Strict response checking** in the testbench now expects `rsp_err = 3` for any block at or
+  past `OOR_BASE`, and a clean response for everything else.
+* **`fv_cmpl_queue`** now checks the no-data queue against a shadow kept from the interface,
+  because a fault's tag and write flag are free inputs. Every ack and fault comes out once, in
+  order, with its own tag, write flag and status. New covers: read and write faults, and a fault
+  arriving with an ack. Both configurations (`cmplq`, `cmplq4`) prove.
+* **Mutations: 98**, all caught. The five new ones each lose a fault, misreport it, or
+  mis-store the second of two arrivals.
+* **Totals:**
+  * Slice: 17/17 at production geometry; at reduced geometry 16 pass and the production-only efficiency test is skipped.
+  * Stack boot 6/6, system 5/5, 46/46 proof tasks.
+* **Area and timing:** 25 044 → **25 107 µm²** per pseudo-channel (+0.3%: 128 flops for the
+  write and fault flags, plus the second write port). The ASAP7 critical path measured
+  **2200 ps**, down from 2406 ps. **That is not an improvement.** Nothing in this change
+  shortens a path. abc maps a slightly different netlist differently, so single-run figures
+  from this flow move by roughly ±200 ps, and Rev 1.5's +72 ps was inside that noise too.
+  Read the slice as 2.2–2.4 ns. 1 GHz fails by ~2.2–2.4×.
+
+---
+
+## Rev 1.5
 
 **Status: the three defects Rev 1.4 found that lose data or responses in normal operation are
 fixed: a stale read with two writes queued to one block (OPEN-15), responses lost under
@@ -124,7 +173,7 @@ slot is 266 flops.
 * **93 mutations**, all caught. They include the exact Rev 1.4 write-buffer bug and both
   Rev 1.4 completion-loss patterns. **46/46 proof tasks pass.**
 * Totals:
-  * Slice: 16 tests, 16/16 at production geometry (15 plus the production-only efficiency test at reduced).
+  * Slice: 16 tests, 16/16 at production geometry; at reduced geometry 15 pass and the production-only efficiency test is skipped.
   * Stack boot 6/6, system 5/5.
   * Streaming efficiency is unchanged at 98.8%.
 

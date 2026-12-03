@@ -20,9 +20,10 @@
 //
 // THE STRUCTURE.  Two queues and a reservation counter.
 //
-//   write-ack queue  tags only, WKQ_DEPTH deep (the slice uses TQ_DEPTH).  It
-//                    cannot overflow: every queued ack belongs to a request
-//                    whose credit has not come back yet, and the host only has
+//   no-data queue    write acks and (Rev 1.6) access faults: tag, wr, fault;
+//                    WKQ_DEPTH deep (the slice uses TQ_DEPTH).  It cannot
+//                    overflow: every queued entry belongs to a request whose
+//                    credit has not come back yet, and the host only has
 //                    TQ_DEPTH credits (docs/03 H1).
 //   read queue       tag, data and status, RDQ_DEPTH deep.  It cannot overflow
 //                    because a column read may only ISSUE while it can take a
@@ -50,6 +51,18 @@
 // so read latency is unchanged from Rev 1.4.  Write acks are always queued
 // first: one cycle on an acknowledgement costs nothing, and it keeps the
 // column arbiter's grant, a deep path, off the response channel.
+//
+// ACCESS FAULTS (Rev 1.6).  A request whose block address decodes beyond the
+// device's capacity is never allocated -- there is nothing to read or write --
+// but it was accepted, so it still owes the host a response and holds a
+// credit.  Until Rev 1.6 it got neither, and the credit leaked (OPEN-13).  It
+// now completes here with rsp_err = 3 ("access fault", docs/03 1.4): a write
+// as a wack, a read with zero data.  Faults share the write-ack queue, which
+// becomes the queue for every completion without data: each entry is
+// {tag, wr, fault}.  A fault is detected at the end of address decode and a
+// write ack at column issue, so both can arrive in one cycle, and the queue
+// takes two entries per cycle (ack first).  Capacity is unchanged: a faulted
+// request holds its credit until its response leaves, exactly like any other.
 //
 // The response presented on cmpl_* may change while cmpl_ready is low (a read
 // that arrives overtakes a waiting ack).  That is safe because the consumer,
@@ -80,6 +93,9 @@ module hbm4_cmpl_queue
   input  logic [1:0]            rd_err,
   input  logic                  wk_valid,     // a write's column command issued
   input  tag_t                  wk_tag,
+  input  logic                  flt_valid,    // a request faulted (out of range)
+  input  tag_t                  flt_tag,
+  input  logic                  flt_wr,       // ...and it was a write
 
   // ---- to hbm4_nhi_target ----------------------------------------------------
   output logic                  cmpl_valid,
@@ -108,7 +124,10 @@ module hbm4_cmpl_queue
   output logic [WA:0]                          dbg_wkq_cnt,
   output logic [WA-1:0]                        dbg_wkq_rptr,
   output logic [WKQ_DEPTH-1:0][TAG_W-1:0]      dbg_wkq_tag,
-  output logic [GW-1:0]                        dbg_wk_age
+  output logic [WKQ_DEPTH-1:0]                 dbg_wkq_wr,
+  output logic [WKQ_DEPTH-1:0]                 dbg_wkq_flt,
+  output logic [GW-1:0]                        dbg_wk_age,
+  output logic                                 dbg_nd_sel     // cmpl_* is from the no-data queue
 );
 
   // ---- storage -------------------------------------------------------------
@@ -118,18 +137,24 @@ module hbm4_cmpl_queue
   logic [RA-1:0]         rq_wp, rq_rp;
   logic [RA:0]           rq_cnt;
 
+  // the queue of completions without data: write acks and access faults
   tag_t                  wq_tag  [WKQ_DEPTH];
+  logic [WKQ_DEPTH-1:0]  wq_wr;              // answer with rsp_wack
+  logic [WKQ_DEPTH-1:0]  wq_flt;             // answer with rsp_err = 3
   logic [WA-1:0]         wq_wp, wq_rp;
   logic [WA:0]           wq_cnt;
 
   logic [RA:0]           resv;      // reads issued and not yet handed on
   logic [GW-1:0]         wk_age;    // read beats that overtook the waiting ack
 
-  logic rq_empty, rq_full, wq_empty, wq_full;
+  logic rq_empty, rq_full, wq_empty;
   assign rq_empty = (rq_cnt == '0);
   assign rq_full  = (rq_cnt == (RA+1)'(RDQ_DEPTH));
   assign wq_empty = (wq_cnt == '0);
-  assign wq_full  = (wq_cnt == (WA+1)'(WKQ_DEPTH));
+
+  function automatic logic [WA-1:0] wq_next(input logic [WA-1:0] x);
+    return (x == WA'(WKQ_DEPTH-1)) ? '0 : WA'(x + 1'b1);
+  endfunction
 
   // ---- arbitration ---------------------------------------------------------
   logic rd_avail, wk_avail, wk_urgent, sel_wk, rd_out, wk_out;
@@ -146,19 +171,33 @@ module hbm4_cmpl_queue
   // either half loses a read: the first returns data out of order, the second
   // discards a read that arrives while an ack or back-pressure holds the
   // channel.
-  logic rq_push, rq_pop, wq_push;
+  logic rq_push, rq_pop;
   assign rq_pop  = !rq_empty && rd_out;
   assign rq_push = rd_valid && !(rq_empty && rd_out);
-  assign wq_push = wk_valid;
+
+  // Up to two entries a cycle into the no-data queue: the write ack, then the
+  // fault.  They fit only if both do -- a partial push would split a cycle's
+  // completions across an overflow, which can never be accounted for.
+  logic [1:0]    wq_n;
+  logic          wq_fits;
+  logic [WA-1:0] wq_wp1;
+  tag_t          wq_tag0;
+  logic          wq_wr0, wq_flt0;
+  assign wq_n    = 2'(wk_valid) + 2'(flt_valid);
+  assign wq_fits = ((WA+2)'(wq_cnt) + (WA+2)'(wq_n)) <= (WA+2)'(WKQ_DEPTH);
+  assign wq_wp1  = wq_next(wq_wp);
+  assign wq_tag0 = wk_valid ? wk_tag : flt_tag;
+  assign wq_wr0  = wk_valid ? 1'b1   : flt_wr;
+  assign wq_flt0 = !wk_valid;
 
   assign cmpl_valid = rd_avail || wk_avail;
-  assign cmpl_wr    = sel_wk;
+  assign cmpl_wr    = sel_wk && wq_wr[wq_rp];
 
   always_comb begin
     if (sel_wk) begin
       cmpl_tag  = wq_tag[wq_rp];
-      cmpl_data = '0;              // rsp_data is undefined on a wack; keep it quiet
-      cmpl_err  = 2'd0;
+      cmpl_data = '0;              // rsp_data is undefined without data; keep it quiet
+      cmpl_err  = wq_flt[wq_rp] ? 2'd3 : 2'd0;
     end else if (!rq_empty) begin
       cmpl_tag  = rq_tag [rq_rp];
       cmpl_data = rq_data[rq_rp];
@@ -176,7 +215,7 @@ module hbm4_cmpl_queue
   // reservation the queue cannot honour.
   assign rd_room = (resv < (RA+1)'(RDQ_DEPTH));
 
-  assign overflow_err = (rq_push && rq_full) || (wq_push && wq_full)
+  assign overflow_err = (rq_push && rq_full) || ((wq_n != 2'd0) && !wq_fits)
                      || (rd_issue && !rd_room);
 
   // ---- sequential ----------------------------------------------------------
@@ -206,18 +245,21 @@ module hbm4_cmpl_queue
         default: ;
       endcase
 
-      // write-ack queue
-      if (wq_push && !wq_full) begin
-        wq_tag[wq_wp] <= wk_tag;
-        wq_wp <= (wq_wp == WA'(WKQ_DEPTH-1)) ? '0 : WA'(wq_wp + 1'b1);
+      // no-data queue: write acks and access faults
+      if ((wq_n != 2'd0) && wq_fits) begin
+        wq_tag[wq_wp] <= wq_tag0;
+        wq_wr [wq_wp] <= wq_wr0;
+        wq_flt[wq_wp] <= wq_flt0;
+        if (wq_n == 2'd2) begin                 // the fault, behind the ack
+          wq_tag[wq_wp1] <= flt_tag;
+          wq_wr [wq_wp1] <= flt_wr;
+          wq_flt[wq_wp1] <= 1'b1;
+        end
+        wq_wp <= (wq_n == 2'd2) ? wq_next(wq_wp1) : wq_wp1;
       end
       if (wk_out)
-        wq_rp <= (wq_rp == WA'(WKQ_DEPTH-1)) ? '0 : WA'(wq_rp + 1'b1);
-      case ({wq_push && !wq_full, wk_out})
-        2'b10:   wq_cnt <= wq_cnt + 1'b1;
-        2'b01:   wq_cnt <= wq_cnt - 1'b1;
-        default: ;
-      endcase
+        wq_rp <= wq_next(wq_rp);
+      wq_cnt <= wq_cnt + ((wq_fits) ? (WA+1)'(wq_n) : '0) - (WA+1)'(wk_out);
 
       // reservation: taken at issue, released when the read is handed on --
       // whether it fell through or waited in the queue
@@ -251,6 +293,9 @@ module hbm4_cmpl_queue
     for (int unsigned i = 0; i < WKQ_DEPTH; i++)
       dbg_wkq_tag[i] = wq_tag[i];
   end
+  assign dbg_wkq_wr  = wq_wr;
+  assign dbg_nd_sel  = sel_wk;
+  assign dbg_wkq_flt = wq_flt;
 
 `ifdef FORMAL
   // Internal bookkeeping invariants.  Asserted here, where the pointers are

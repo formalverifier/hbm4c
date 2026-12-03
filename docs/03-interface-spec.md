@@ -1,6 +1,6 @@
 # 03 — Interface Specification
 
-**HBM4 Memory Controller · Rev 1.5**
+**HBM4 Memory Controller · Rev 1.6**
 
 Signal-level definition of every controller boundary, with timing diagrams. This is the
 document to hand to whoever writes the fabric adapter, the PHY glue, or the driver.
@@ -36,15 +36,16 @@ One port per pseudo-channel. Port *i* is hardwired to pseudo-channel *i*. There 
 inside the controller — [`HBM4_ADDR_SLICE`](#4-hbm4_addr_slice) in your fabric decides which
 port a request goes to.
 
-> **Status (Rev 1.4): what the RTL implements.** Request: `req_valid`, `req_wr`, `req_blk`,
+> **Status (Rev 1.6): what the RTL implements.** Request: `req_valid`, `req_wr`, `req_blk`,
 > `req_tag` (8 b), `req_qos` (2 b), **`req_data` (256 b, valid in the same beat as its
 > request)** and `req_credit`. Response: `rsp_valid`, `rsp_ready`, `rsp_tag`, `rsp_data`,
 > `rsp_err`, `rsp_wack`. **Not implemented:** the separate write-data channel of §1.3
 > (`wd_valid` / `wd_ready` / `wd_data`) and `WD_SKEW`, `req_be` (every write is a full 32 B
-> block), `req_poison` and `req_last`. `rsp_err` is 0, 1 (link-ECC corrected) or 2 (link-ECC
-> uncorrectable). **`rsp_err = 3` is never generated:** a request whose block address
-> decodes beyond capacity is dropped with no response, and its credit never returns. That is an
-> open item, see [09 Release Notes](09-release-notes.md).
+> block), `req_poison` and `req_last`. `rsp_err` is 0, 1 (link-ECC corrected), 2 (link-ECC
+> uncorrectable) or 3 (access fault). **A request whose block address decodes beyond capacity
+> is answered with `rsp_err = 3`**: a write with `rsp_wack` set, a read with `rsp_data` zero.
+> Nothing reaches the DRAM, and the credit returns with the response. Until Rev 1.6 such a
+> request got no response at all and its credit never returned (OPEN-13, closed).
 
 ### 1.2 Request channel — host → controller
 

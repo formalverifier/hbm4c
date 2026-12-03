@@ -5,18 +5,18 @@
 
         +----------Local Count, excluding submodules.
         | 
-   226902 wires
-   319006 wire bits
-     3224 public wires
-    95328 public wire bits
+   231814 wires
+   324351 wire bits
+     3242 public wires
+    95779 public wire bits
        51 ports
      1710 port bits
-   264363 cells
-    84948   $_AND_
-    40380   $_DFF_P_
-    45142   $_MUX_
-    13597   $_NOT_
-    70194   $_OR_
-    10080   $_XOR_
+   269385 cells
+    86449   $_AND_
+    40508   $_DFF_P_
+    45275   $_MUX_
+    14175   $_NOT_
+    72854   $_OR_
+    10102   $_XOR_
        22   $scopeinfo
 

@@ -1,6 +1,6 @@
 # 05 — Integration Guide
 
-**HBM4 Memory Controller · Rev 1.5**
+**HBM4 Memory Controller · Rev 1.6**
 
 For the SoC integrator. What to instantiate, what to connect, what to constrain, and the
 things that will bite you if you skip them.

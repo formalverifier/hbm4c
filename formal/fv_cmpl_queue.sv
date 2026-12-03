@@ -12,10 +12,12 @@
 //   * the write-ack queue never overflows, because at most TQ_DEPTH
 //     completions are owed at once (A-CQ-4, the NHI credit bound).
 //
-// HOW INTEGRITY IS CHECKED.  The queue treats tag, data and status as opaque,
-// so the environment STAMPS them: the n-th read in carries stamp(n) in every
-// byte of its data and n in its tag and status, and the n-th ack in carries n
-// in its tag.  A completion that is lost, duplicated, reordered, replayed from
+// HOW INTEGRITY IS CHECKED.  Reads: the queue treats tag, data and status as
+// opaque, so the environment STAMPS them: the n-th read in carries stamp(n) in
+// every byte of its data and n in its tag and status.  The no-data queue (write
+// acks and, since Rev 1.6, access faults) is checked against a SHADOW queue
+// kept here from the interface alone, because a fault's tag and write flag
+// are free inputs and a 2-bit tag cannot carry a sequence number.  A completion that is lost, duplicated, reordered, replayed from
 // the wrong slot or corrupted in any bit then comes out with the wrong stamp.
 // Each byte is the sequence number XOR its byte index, so a byte-lane swap is
 // visible too.  Constraining the payload this way gives up nothing: the DUT
@@ -33,6 +35,10 @@ module fv_cmpl_queue
   input logic rd_issue,
   input logic rd_valid,
   input logic wk_valid,
+  input tag_t wk_tag,
+  input logic flt_valid,
+  input tag_t flt_tag,
+  input logic flt_wr,
   input logic cmpl_ready
 );
 
@@ -54,7 +60,7 @@ module fv_cmpl_queue
   localparam int unsigned NB = DFI_DATA_W / 8;
 
   // ---- stamped payloads ----------------------------------------------------
-  logic [7:0] r_in, r_out, w_in, w_out;   // reads/acks taken in, handed on
+  logic [7:0] r_in, r_out;                // reads taken in, handed on
 
   function automatic logic [DFI_DATA_W-1:0] stamp(input logic [7:0] s);
     logic [DFI_DATA_W-1:0] d;
@@ -62,7 +68,7 @@ module fv_cmpl_queue
     return d;
   endfunction
 
-  tag_t                  rd_tag, wk_tag, cmpl_tag;
+  tag_t                  rd_tag, cmpl_tag;
   logic [DFI_DATA_W-1:0] rd_data, cmpl_data;
   logic [1:0]            rd_err, cmpl_err;
   logic                  rd_room, cmpl_valid, cmpl_wr, overflow_err;
@@ -70,7 +76,6 @@ module fv_cmpl_queue
   assign rd_tag  = tag_t'(r_in);
   assign rd_data = stamp(r_in);
   assign rd_err  = r_in[1:0];
-  assign wk_tag  = tag_t'(w_in);
 
   logic [RA:0]                          b_resv, b_rq_cnt;
   logic [RA-1:0]                        b_rq_rp;
@@ -80,6 +85,8 @@ module fv_cmpl_queue
   logic [WA:0]                          b_wq_cnt;
   logic [WA-1:0]                        b_wq_rp;
   logic [WKQ_DEPTH-1:0][TAG_W-1:0]      b_wq_tag;
+  logic [WKQ_DEPTH-1:0]                 b_wq_wr, b_wq_flt;
+  logic                                 b_nd_sel;
   logic [GW-1:0]                        b_age;
 
   hbm4_cmpl_queue #(
@@ -89,12 +96,14 @@ module fv_cmpl_queue
     .rd_issue (rd_issue), .rd_room (rd_room),
     .rd_valid (rd_valid), .rd_tag (rd_tag), .rd_data (rd_data), .rd_err (rd_err),
     .wk_valid (wk_valid), .wk_tag (wk_tag),
+    .flt_valid (flt_valid), .flt_tag (flt_tag), .flt_wr (flt_wr),
     .cmpl_valid (cmpl_valid), .cmpl_tag (cmpl_tag), .cmpl_wr (cmpl_wr),
     .cmpl_data (cmpl_data), .cmpl_err (cmpl_err), .cmpl_ready (cmpl_ready),
     .overflow_err (overflow_err),
     .dbg_rd_resv (b_resv), .dbg_rdq_cnt (b_rq_cnt), .dbg_rdq_rptr (b_rq_rp),
     .dbg_rdq_tag (b_rq_tag), .dbg_rdq_data (b_rq_data), .dbg_rdq_err (b_rq_err),
     .dbg_wkq_cnt (b_wq_cnt), .dbg_wkq_rptr (b_wq_rp), .dbg_wkq_tag (b_wq_tag),
+    .dbg_wkq_wr (b_wq_wr), .dbg_wkq_flt (b_wq_flt), .dbg_nd_sel (b_nd_sel),
     .dbg_wk_age (b_age)
   );
 
@@ -110,8 +119,12 @@ module fv_cmpl_queue
   // not been handed to hbm4_nhi_target yet.
   logic [3:0] inflight, owed;
   logic       rd_hs, wk_hs;
-  assign rd_hs = cmpl_valid && cmpl_ready && !cmpl_wr;
-  assign wk_hs = cmpl_valid && cmpl_ready &&  cmpl_wr;
+  logic [1:0] n_in;          // completions produced this cycle (0..2)
+  // Which queue the beat came from is exported, not inferred: a read FAULT
+  // leaves the no-data queue with cmpl_wr low, so cmpl_wr cannot tell.
+  assign rd_hs = cmpl_valid && cmpl_ready && !b_nd_sel;
+  assign wk_hs = cmpl_valid && cmpl_ready &&  b_nd_sel;
+  assign n_in  = 2'(rd_issue) + 2'(wk_valid) + 2'(flt_valid);
 
   always @(posedge clk) begin
     if (!rst_n) begin
@@ -119,23 +132,15 @@ module fv_cmpl_queue
       owed     <= '0;
       r_in     <= '0;
       r_out    <= '0;
-      w_in     <= '0;
-      w_out    <= '0;
     end else begin
       case ({rd_issue, rd_valid})
         2'b10:   inflight <= inflight + 4'd1;
         2'b01:   inflight <= inflight - 4'd1;
         default: ;
       endcase
-      case ({rd_issue || wk_valid, rd_hs || wk_hs})
-        2'b10:   owed <= owed + 4'd1;
-        2'b01:   owed <= owed - 4'd1;
-        default: ;
-      endcase
+      owed <= owed + 4'(n_in) - 4'(rd_hs || wk_hs);
       if (rd_valid) r_in  <= r_in  + 8'd1;
       if (rd_hs)    r_out <= r_out + 8'd1;
-      if (wk_valid) w_in  <= w_in  + 8'd1;
-      if (wk_hs)    w_out <= w_out + 8'd1;
     end
   end
 
@@ -151,8 +156,9 @@ module fv_cmpl_queue
       //         FIFO in hbm4_dfi_adapter masks rd_valid while it is empty.
       if (rd_valid) assume (inflight != '0);
       // A-CQ-4: at most TQ_DEPTH completions owed.  Each belongs to a request
-      //         whose credit has not returned (P-NHI-1, host rule H1).
-      if (rd_issue || wk_valid) assume (owed < 4'(TQ_DEPTH));
+      //         whose credit has not returned (P-NHI-1, host rule H1) -- a
+      //         faulted request included: it holds its credit until answered.
+      if (n_in != 2'd0) assume (32'(owed) + 32'(n_in) <= TQ_DEPTH);
     end
 
   // ---- P-CQ-1: nothing arrives with nowhere to go --------------------------
@@ -172,11 +178,50 @@ module fv_cmpl_queue
   // In order is what gives docs/03 G2 (same-block writes complete in order):
   // the pool issues writes to one bank in arrival order, and this queue keeps
   // the acks in issue order.
+  // The shadow: oldest first.  A cycle's arrivals append behind any pop, the
+  // write ack ahead of the fault -- the order the slice relies on for nothing
+  // but the proof must still pin down.
+  logic [WKQ_DEPTH-1:0][TAG_W-1:0] sh_tag, nx_tag;
+  logic [WKQ_DEPTH-1:0]            sh_wr, sh_flt, nx_wr, nx_flt;
+  logic [WA+1:0]                   sh_cnt, nx_cnt;
+
+  always_comb begin
+    nx_tag = sh_tag;  nx_wr = sh_wr;  nx_flt = sh_flt;  nx_cnt = sh_cnt;
+    if (wk_hs) begin
+      for (int unsigned k = 0; k + 1 < WKQ_DEPTH; k++) begin
+        nx_tag[k] = sh_tag[k+1];  nx_wr[k] = sh_wr[k+1];  nx_flt[k] = sh_flt[k+1];
+      end
+      nx_cnt = sh_cnt - 1'b1;
+    end
+    if (wk_valid && (32'(nx_cnt) < WKQ_DEPTH)) begin
+      nx_tag[nx_cnt] = wk_tag;  nx_wr[nx_cnt] = 1'b1;  nx_flt[nx_cnt] = 1'b0;
+      nx_cnt = nx_cnt + 1'b1;
+    end
+    if (flt_valid && (32'(nx_cnt) < WKQ_DEPTH)) begin
+      nx_tag[nx_cnt] = flt_tag;  nx_wr[nx_cnt] = flt_wr;  nx_flt[nx_cnt] = 1'b1;
+      nx_cnt = nx_cnt + 1'b1;
+    end
+  end
+
+  always @(posedge clk)
+    if (!rst_n) sh_cnt <= '0;
+    else begin
+      sh_tag <= nx_tag;  sh_wr <= nx_wr;  sh_flt <= nx_flt;  sh_cnt <= nx_cnt;
+    end
+
   always @(posedge clk)
     if (f_past_valid && rst_n && wk_hs) begin
-      p_wk_tag : assert (cmpl_tag  == tag_t'(w_out));
-      p_wk_quiet: assert ((cmpl_data == '0) && (cmpl_err == 2'd0));
+      p_nd_tag  : assert (cmpl_tag == sh_tag[0]);
+      p_nd_wr   : assert (cmpl_wr  == sh_wr[0]);
+      // An access fault is reported as one (rsp_err 3); an ack is clean.
+      p_nd_err  : assert (cmpl_err == (sh_flt[0] ? 2'd3 : 2'd0));
+      p_nd_quiet: assert (cmpl_data == '0);
     end
+
+  // A read beat is never presented as a write ack.
+  always @(posedge clk)
+    if (f_past_valid && rst_n && rd_hs)
+      p_rd_not_wack: assert (!cmpl_wr);
 
   // ---- P-CQ-4: conservation -- nothing lost, nothing invented --------------
   // Every read taken in and not yet handed on is in the queue, and likewise
@@ -188,7 +233,7 @@ module fv_cmpl_queue
   always @(posedge clk)
     if (f_past_valid && rst_n) begin
       p_rd_conserved : assert (8'(r_in - r_out) == 8'(b_rq_cnt));
-      p_wk_conserved : assert (8'(w_in - w_out) == 8'(b_wq_cnt));
+      p_wk_conserved : assert (32'(sh_cnt) == 32'(b_wq_cnt));
       p_owed_accounted: assert (32'(owed) == 32'(inflight) + 32'(b_rq_cnt) + 32'(b_wq_cnt));
       p_owed_bound   : assert (owed <= 4'(TQ_DEPTH));
       p_inflight_bound: assert (32'(inflight) <= RDQ_DEPTH);
@@ -218,7 +263,7 @@ module fv_cmpl_queue
     if (f_past_valid && rst_n) begin
       p_ack_wait_bounded: assert (b_age <= GW'(WACK_MAX_WAIT));
       if ((b_wq_cnt != '0) && (b_age == GW'(WACK_MAX_WAIT)))
-        p_ack_goes_at_bound: assert (cmpl_valid && cmpl_wr);
+        p_ack_goes_at_bound: assert (cmpl_valid && b_nd_sel);
     end
 
   // ---- strengthening invariants for k-induction ----------------------------
@@ -242,7 +287,11 @@ module fv_cmpl_queue
         end
       for (int unsigned k = 0; k < WKQ_DEPTH; k++)
         if ((WA+1)'(k) < b_wq_cnt)
-          s_wq_tag: assert (b_wq_tag[(32'(b_wq_rp) + k) % WKQ_DEPTH] == TAG_W'(w_out + 8'(k)));
+        begin
+          s_wq_tag: assert (b_wq_tag[(32'(b_wq_rp) + k) % WKQ_DEPTH] == sh_tag[k]);
+          s_wq_wr : assert (b_wq_wr [(32'(b_wq_rp) + k) % WKQ_DEPTH] == sh_wr [k]);
+          s_wq_flt: assert (b_wq_flt[(32'(b_wq_rp) + k) % WKQ_DEPTH] == sh_flt[k]);
+        end
     end
 
   // ---- reachability --------------------------------------------------------
@@ -255,7 +304,12 @@ module fv_cmpl_queue
     c_both_in    : cover (rd_valid && wk_valid);
     c_ack_wins   : cover (wk_hs && ((b_rq_cnt != '0) || rd_valid));
     c_rd_wrap    : cover (rd_hs && (b_rq_rp == RA'(RDQ_DEPTH - 1)));
-    c_drained    : cover ((owed == '0) && (r_out != '0) && (w_out != '0));
+    c_drained    : cover ((owed == '0) && (r_out != '0));
+    // Rev 1.6: access faults
+    c_fault_rd   : cover (wk_hs && (cmpl_err == 2'd3) && !cmpl_wr);
+    c_fault_wr   : cover (wk_hs && (cmpl_err == 2'd3) &&  cmpl_wr);
+    c_two_in     : cover (wk_valid && flt_valid);
+    c_fault_and_read_issue: cover (rd_issue && flt_valid && rd_valid);
   end
 
 endmodule

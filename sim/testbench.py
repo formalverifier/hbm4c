@@ -48,6 +48,14 @@ else:
 # scoreboard -- which found it as "a read returned another block's data".
 COL_W = (N_COL_RAW - 1).bit_length()
 
+# Block addresses past the device's capacity (PC_BLK_W in hbm4_pkg; the decode's
+# remainder covers N_ROW * N_COL_DATA blocks per bank, and the bank bits are the
+# low log2(N_BANK)). Requests here decode out of range and are answered with
+# rsp_err = 3 since Rev 1.6 (OPEN-13).
+PC_BLK_W = 25 if os.environ.get("GEOM", "small") == "full" else 10
+OOR_BASE = (N_ROW * N_COL_DATA) << (N_BANK.bit_length() - 1)
+BLK_MAX = (1 << PC_BLK_W) - 1
+
 
 class DfiMonitor:
     """Replays the DFI command stream into the reference DRAM model.
@@ -157,6 +165,9 @@ class NhiDriver:
         self.errors = []
         self.answered = []          # strict mode: (tag, is_write, blk, wdata, rsp)
         self.n_sent = 0
+        # Strict mode expects rsp_err = 3 (access fault) and no data for a block
+        # at or past this address, and a clean response for everything else.
+        self.oor_base = OOR_BASE
 
     async def credit_counter(self):
         while True:
@@ -224,8 +235,14 @@ class NhiDriver:
         if bool(wack) != bool(is_write):
             self.errors.append(f"tag {tag}: a {'write' if is_write else 'read'} "
                                f"answered with wack={wack}")
-        if err:
+        oor = self.oor_base is not None and blk >= self.oor_base
+        if oor and err != 3:
+            self.errors.append(f"tag {tag}: out-of-range block {blk:#x} answered with "
+                               f"rsp_err={err}, not 3 (access fault)")
+        elif not oor and err:
             self.errors.append(f"tag {tag}: rsp_err={err} on a clean link")
+        if oor and data:
+            self.errors.append(f"tag {tag}: an access fault carried data {data:#x}")
         self.answered.append((tag, is_write, blk, wdata, seq, data))
 
 

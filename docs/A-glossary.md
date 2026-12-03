@@ -1,6 +1,6 @@
 # A — Glossary
 
-**HBM4 Memory Controller · Rev 1.5**
+**HBM4 Memory Controller · Rev 1.6**
 
 Every acronym and term used in this documentation set. Written for someone new to DRAM
 controllers; nothing here assumes you have seen the rest of the docs.
@@ -121,7 +121,8 @@ and column buses are independent.
 **Column arbiter** — Picks one RD or WR per cycle. The tightest timing path in the design.
 
 **Completion queue** — `hbm4_cmpl_queue` (Rev 1.5), between the controller core and the NHI
-response channel. Write acks wait in a `TQ_DEPTH`-deep tag FIFO. Read data waits in an
+response channel. Write acks and, since Rev 1.6, access faults (`rsp_err = 3`) wait in a
+`TQ_DEPTH`-deep FIFO. Read data waits in an
 `RD_FIFO_DEPTH`-deep read queue, and a read may issue only while it can reserve a slot there.
 That reservation is how `rsp_ready` back-pressure stops the DRAM bus instead of losing
 responses.

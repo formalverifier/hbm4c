@@ -1,6 +1,6 @@
 # 07 — Performance Guide
 
-**HBM4 Memory Controller · Rev 1.5**
+**HBM4 Memory Controller · Rev 1.6**
 
 Expected numbers, how to choose an address map, how to tune, and how to debug a controller
 that is not delivering.

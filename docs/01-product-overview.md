@@ -1,6 +1,6 @@
 # 01 — Product Overview
 
-**HBM4 Memory Controller IP · Rev 1.5**
+**HBM4 Memory Controller IP · Rev 1.6**
 
 A configurable, synthesizable HBM4 memory controller for bandwidth-first accelerators —
 GPUs, NPUs, and tensor engines that need every byte per second the stack can deliver.
@@ -201,12 +201,12 @@ cross-check is not yet in the repository.
 
 ## 8. Maturity
 
-**Rev 1.5 is implemented, and verified with the gaps stated below.** The RTL exists (32
+**Rev 1.6 is implemented, and verified with the gaps stated below.** The RTL exists (32
 modules and 2 packages), is lint-clean at production and reduced geometry, elaborates at full
-256-pseudo-channel scale, and is covered by 46 formal proof tasks and by simulation: 16 slice
+256-pseudo-channel scale, and is covered by 46 formal proof tasks and by simulation: 17 slice
 tests, 6 stack-boot tests, and 5 system-level boot and control tests at reduced geometry. Five
-specified modules are not integrated (item 6 below), and the defect in item 7 is open. The
-three defects Rev 1.4 found that lose data or responses in normal operation are fixed (item 8).
+specified modules are not integrated (item 6 below). Every defect the Rev 1.4 review found in
+the request and response path is fixed (items 7 and 8).
 
 What it is *not* yet: silicon-ready. See the verification status table below for the
 distinction, which matters more than the revision number.
@@ -220,14 +220,14 @@ pressure eases and the ECC field width doubles. Confirm this first.
 
 ## Verification status at a glance
 
-**Rev 1.5.** Stated so an evaluator does not have to reconstruct it from the release notes.
+**Rev 1.6.** Stated so an evaluator does not have to reconstruct it from the release notes.
 
 | Evidence | Status |
 |---|---|
 | Lint (Verilator `-Wall`) | `hbm4_sys_top` clean (0 diagnostics) at production geometry (256 slices) and at reduced geometry; 32 modules + 2 packages |
 | Instantiation check | **fails**: five modules not integrated (item 6 below) |
-| Formal (SymbiYosys) | 22 blocks, 46/46 proof tasks pass, 93-mutation coverage harness. 5 blocks prove modules that are not instantiated; 7 modules, including `hbm4_pc_slice`, `hbm4_stack_top` and `hbm4_sys_top`, have no proof |
-| Simulation — slice | 16/16 at production geometry, including every-request-answered, `rsp_ready` back-pressure and same-block RAW tests with a read-data scoreboard |
+| Formal (SymbiYosys) | 22 blocks, 46/46 proof tasks pass, 98-mutation coverage harness. 5 blocks prove modules that are not instantiated; 7 modules, including `hbm4_pc_slice`, `hbm4_stack_top` and `hbm4_sys_top`, have no proof |
+| Simulation — slice | 17/17 at production geometry, including every-request-answered, `rsp_ready` back-pressure and same-block RAW and out-of-range tests with a read-data scoreboard |
 | Simulation — stack boot | 6/6 at reduced geometry |
 | Simulation — system | 5/5 at reduced geometry (2 stacks, 8 slices), boot and control only; the 256-slice system has **never been simulated** |
 | Synthesis | area + logic depth measured; **no signed timing** |
@@ -236,10 +236,12 @@ pressure eases and the ECC field width doubles. Confirm this first.
 ### What a customer must know before committing
 
 1. **1 GHz does not currently close.** Measured against ASAP7 (predictive 7 nm, typical
-   corner, no wire delay): **2406 ps** as shipped, i.e. ~416 MHz, against a 1000 ps target.
-   Rev 1.4 measured 2334 ps; the 1830–2252 ps figures were measured at Rev 1.1, before the
-   write buffer and the write-data RAM were in the design. The architecture's central
-   premise, one column command per core clock, fails by ~2.4× as the RTL stands. It needs pipelining of
+   corner, no wire delay): **2200 ps** as shipped, against a 1000 ps target. Rev 1.5
+   measured 2406 ps and Rev 1.4 2334 ps. Single runs of this flow move by roughly ±200 ps
+   with netlist structure, so read the slice as 2.2–2.4 ns. The 1830–2252 ps figures were
+   measured at Rev 1.1, before the write buffer and the write-data RAM were in the design. The
+   architecture's central premise, one column command per core clock, fails by ~2.2–2.4× as
+   the RTL stands. It needs pipelining of
    cross-module paths, which has not been attempted. See [syn/README.md](../syn/README.md).
 2. **All DRAM timing values are placeholders** marked `(P)`, pending the device datasheet.
 3. **Link-ECC retry is not available** — `cfg_retry_en` must stay off. Link uncorrectables
@@ -257,10 +259,10 @@ pressure eases and the ECC field width doubles. Confirm this first.
    initialisation), `hbm4_err_log` (error log) and `hbm4_scrub` (patrol scrub).
    `tools/check_instantiation.sh` fails until they are connected. See
    [09 Release Notes](09-release-notes.md).
-7. **Out-of-range requests are dropped without a response.** A request whose block address
-   decodes beyond capacity is never allocated and never answered, and its credit never
-   returns; after `TQ_DEPTH` such requests the port has no credits left. `rsp_err = 3`
-   ("access fault") is never generated. Found in Rev 1.4, not fixed.
+7. **Fixed in Rev 1.6: out-of-range requests went unanswered.** A request whose block
+   address decodes beyond capacity now gets `rsp_err = 3` ("access fault"), and its credit
+   returns. Until Rev 1.6 it was never answered, and after `TQ_DEPTH` of them the port had
+   no credits left (OPEN-13).
 8. **Fixed in Rev 1.5: three defects that lost data or responses in normal operation.** A
    second queued write to a block lost read-after-write protection (OPEN-15). Any `rsp_ready`
    stall lost the completions it coincided with (OPEN-16). Write acknowledgements were lost
