@@ -1,28 +1,62 @@
 
 13. Printing statistics.
 
+=== $paramod$da2c1f6dd6c44cca88538fb914bd62fedf221f54\hbm4_hash ===
+
+        +----------Local Count, excluding submodules.
+        | 
+      151 wires
+      253 wire bits
+        4 public wires
+      106 public wire bits
+        4 ports
+      106 port bits
+      150 cells
+       75   $_AND_
+       75   $_XOR_
+
+=== $paramod$f47dc8c8509e4939f80c6b05859ca5081a289b4a\hbm4_divc ===
+
+        +----------Local Count, excluding submodules.
+        | 
+      591 wires
+      955 wire bits
+       21 public wires
+      307 public wire bits
+        7 ports
+       45 port bits
+      632 cells
+      260   $_AND_
+       42   $_DFFE_PP_
+        3   $_MUX_
+       10   $_NOT_
+       98   $_OR_
+        2   $_SDFF_PN0_
+      217   $_XOR_
+
 === hbm4_pc_slice ===
 
         +----------Local Count, excluding submodules.
         | 
-     6595 wires
-    18461 wire bits
-      194 public wires
-    12060 public wire bits
+     6608 wires
+    28411 wire bits
+      205 public wires
+    22008 public wire bits
        51 ports
      1710 port bits
-     7955 cells
-     2498   $_AND_
-      264   $_DFFE_PP_
+     7680 cells
+     2247   $_AND_
+      256   $_DFFE_PP_
       278   $_DFF_P_
       512   $_MUX_
-     1458   $_NOT_
-     2428   $_OR_
-        1   $_SDFFE_PN0P_
-      516   $_XOR_
-       13 submodules
+     1464   $_NOT_
+     2422   $_OR_
+      501   $_XOR_
+       14 submodules
+        1   $paramod$751309a7ad6bdb9788cbfc3d6c222ea39a2b2e22\hbm4_cmpl_queue
         1   $paramod\hbm4_dfi_adapter\RD_FIFO_DEPTH=32'00000000000000000000000000100000
         1   $paramod\hbm4_link_ecc\RETRY_MAX=s32'00000000000000000000000000000011
+        1   $paramod\hbm4_wbuf\MAX_PEND=32'00000000000000000000000001000000
         1   hbm4_addr_decode
         1   hbm4_bank_state
         1   hbm4_col_arb
@@ -32,8 +66,28 @@
         1   hbm4_row_arb
         1   hbm4_timing_engine
         1   hbm4_txn_pool
-        1   hbm4_wbuf
         1   hbm4_wdata_ram
+
+=== $paramod\hbm4_wbuf\MAX_PEND=32'00000000000000000000000001000000 ===
+
+        +----------Local Count, excluding submodules.
+        | 
+    76526 wires
+    92480 wire bits
+      560 public wires
+    16352 public wire bits
+       23 ports
+     5994 port bits
+    86131 cells
+    34603   $_AND_
+     8832   $_DFFE_PP_
+     2077   $_MUX_
+     5938   $_NOT_
+    29008   $_OR_
+      768   $_SDFFE_PP0P_
+      128   $_SDFFE_PP1P_
+      128   $_SDFF_PN0_
+     4649   $_XOR_
 
 === $paramod\hbm4_dfi_adapter\RD_FIFO_DEPTH=32'00000000000000000000000000100000 ===
 
@@ -52,129 +106,79 @@
         1 submodules
         1   $paramod$5b88013caa1445791f09fc5f38186109d5e34819\hbm4_rd_ptr_fifo
 
-=== $paramod\hbm4_link_ecc\RETRY_MAX=s32'00000000000000000000000000000011 ===
-
-        +----------Local Count, excluding submodules.
-        | 
-      171 wires
-     1091 wire bits
-       26 public wires
-      886 public wire bits
-       19 ports
-      607 port bits
-      212 cells
-       80   $_AND_
-        1   $_MUX_
-       28   $_NOT_
-       35   $_OR_
-       34   $_SDFFE_PN0P_
-       34   $_XOR_
-        1 submodules
-        1   hbm4_sys_ecc
-
-=== $paramod$5b88013caa1445791f09fc5f38186109d5e34819\hbm4_rd_ptr_fifo ===
-
-        +----------Local Count, excluding submodules.
-        | 
-      717 wires
-     1007 wire bits
-       50 public wires
-      322 public wire bits
-       13 ports
-       40 port bits
-      962 cells
-      313   $_AND_
-      256   $_DFFE_PP_
-      111   $_MUX_
-       25   $_NOT_
-      219   $_OR_
-       16   $_SDFFE_PN0P_
-        5   $_SDFF_PN0_
-       17   $_XOR_
-
-=== $paramod\hbm4_rr_arb\N=32'00000000000000000000000000100000 ===
-
-        +----------Local Count, excluding submodules.
-        | 
-      531 wires
-      723 wire bits
-        6 public wires
-      198 public wire bits
-        4 ports
-       70 port bits
-      558 cells
-      117   $_AND_
-      289   $_MUX_
-       37   $_NOT_
-      115   $_OR_
-
 === hbm4_txn_pool ===
 
         +----------Local Count, excluding submodules.
         | 
-    26632 wires
-    33572 wire bits
+    26761 wires
+    33701 wire bits
       681 public wires
      7521 public wire bits
        23 ports
      1167 port bits
-    32351 cells
-    12709   $_AND_
+    32480 cells
+    12759   $_AND_
      5696   $_DFFE_PP_
-     3229   $_MUX_
-      244   $_NOT_
-     8992   $_OR_
+     3202   $_MUX_
+      273   $_NOT_
+     9052   $_OR_
       384   $_SDFFE_PN0P_
        64   $_SDFF_PN0_
-     1033   $_XOR_
+     1050   $_XOR_
 
 === hbm4_timing_engine ===
 
         +----------Local Count, excluding submodules.
         | 
-    19803 wires
-    32985 wire bits
+    19831 wires
+    33013 wire bits
      1519 public wires
     14701 public wire bits
        10 ports
       426 port bits
-    20732 cells
-     6159   $_AND_
-     1990   $_MUX_
-     2808   $_NOT_
-     6252   $_OR_
+    20760 cells
+     6244   $_AND_
+     1980   $_MUX_
+     2779   $_NOT_
+     6275   $_OR_
      1288   $_SDFF_PN0_
-     2235   $_XOR_
+     2194   $_XOR_
 
-=== $paramod$9b9963c6760a33121ecb680370f84f5139893849\hbm4_hash ===
+=== $paramod\hbm4_link_ecc\RETRY_MAX=s32'00000000000000000000000000000011 ===
 
         +----------Local Count, excluding submodules.
         | 
-      102 wires
-      177 wire bits
-        4 public wires
-       79 public wire bits
-        4 ports
-       79 port bits
-      100 cells
-       50   $_AND_
-       50   $_XOR_
+      174 wires
+     1094 wire bits
+       26 public wires
+      886 public wire bits
+       19 ports
+      607 port bits
+      215 cells
+       77   $_AND_
+        1   $_MUX_
+       31   $_NOT_
+       37   $_OR_
+       34   $_SDFFE_PN0P_
+       35   $_XOR_
+        1 submodules
+        1   hbm4_sys_ecc
 
 === hbm4_row_arb ===
 
         +----------Local Count, excluding submodules.
         | 
-     3453 wires
-     4280 wire bits
+     3214 wires
+     4041 wire bits
        30 public wires
       857 public wire bits
        15 ports
       649 port bits
-     3518 cells
-      915   $_AND_
-     1670   $_MUX_
-       88   $_NOT_
-      822   $_OR_
+     3279 cells
+      748   $_AND_
+     1766   $_MUX_
+       79   $_NOT_
+      663   $_OR_
         5   $_SDFFE_PN0P_
        18   $_XOR_
         2 submodules
@@ -184,21 +188,21 @@
 
         +----------Local Count, excluding submodules.
         | 
-     7786 wires
-     9134 wire bits
+     7750 wires
+     9098 wire bits
        97 public wires
      1430 public wire bits
        22 ports
       656 port bits
-     8379 cells
-     3281   $_AND_
+     8343 cells
+     3248   $_AND_
        16   $_DFF_P_
-      253   $_MUX_
-      783   $_NOT_
-     2530   $_OR_
+      283   $_MUX_
+      765   $_NOT_
+     2513   $_OR_
       331   $_SDFFE_PN0P_
       256   $_SDFFE_PP0P_
-      929   $_XOR_
+      931   $_XOR_
 
 === hbm4_dir_fsm ===
 
@@ -275,24 +279,26 @@
        64   $_SDFF_PN0_
        12   $_XOR_
 
-=== hbm4_wbuf ===
+=== $paramod$751309a7ad6bdb9788cbfc3d6c222ea39a2b2e22\hbm4_cmpl_queue ===
 
         +----------Local Count, excluding submodules.
         | 
-    58378 wires
-    72644 wire bits
-      431 public wires
-    14535 public wire bits
-       23 ports
-     5105 port bits
-    67216 cells
-    23777   $_AND_
-     8832   $_DFFE_PP_
-     4844   $_MUX_
-     6036   $_NOT_
-    20477   $_OR_
-      128   $_SDFF_PN0_
-     3122   $_XOR_
+    19805 wires
+    38918 wire bits
+      207 public wires
+    18771 public wire bits
+       27 ports
+     9609 port bits
+    29223 cells
+     8315   $_AND_
+     9024   $_DFFE_PP_
+     3955   $_MUX_
+       66   $_NOT_
+     7756   $_OR_
+       41   $_SDFFE_PN0P_
+        5   $_SDFFE_PP0P_
+       11   $_SDFF_PN0_
+       50   $_XOR_
 
 === hbm4_nhi_target ===
 
@@ -313,6 +319,26 @@
         8   $_SDFFE_PN0P_
        16   $_SDFF_PN0_
        18   $_XOR_
+
+=== $paramod$5b88013caa1445791f09fc5f38186109d5e34819\hbm4_rd_ptr_fifo ===
+
+        +----------Local Count, excluding submodules.
+        | 
+      707 wires
+      997 wire bits
+       50 public wires
+      322 public wire bits
+       13 ports
+       40 port bits
+      952 cells
+      306   $_AND_
+      256   $_DFFE_PP_
+      116   $_MUX_
+       25   $_NOT_
+      211   $_OR_
+       16   $_SDFFE_PN0P_
+        5   $_SDFF_PN0_
+       17   $_XOR_
 
 === hbm4_sys_ecc ===
 
@@ -347,90 +373,91 @@
         1   $paramod$da2c1f6dd6c44cca88538fb914bd62fedf221f54\hbm4_hash
         1   $paramod$f47dc8c8509e4939f80c6b05859ca5081a289b4a\hbm4_divc
 
-=== $paramod$da2c1f6dd6c44cca88538fb914bd62fedf221f54\hbm4_hash ===
+=== $paramod\hbm4_rr_arb\N=32'00000000000000000000000000100000 ===
 
         +----------Local Count, excluding submodules.
         | 
-      151 wires
-      253 wire bits
-        4 public wires
-      106 public wire bits
+      537 wires
+      729 wire bits
+        6 public wires
+      198 public wire bits
         4 ports
-      106 port bits
-      150 cells
-       75   $_AND_
-       75   $_XOR_
+       70 port bits
+      564 cells
+      118   $_AND_
+      294   $_MUX_
+       37   $_NOT_
+      115   $_OR_
 
-=== $paramod$f47dc8c8509e4939f80c6b05859ca5081a289b4a\hbm4_divc ===
+=== $paramod$9b9963c6760a33121ecb680370f84f5139893849\hbm4_hash ===
 
         +----------Local Count, excluding submodules.
         | 
-      585 wires
-      949 wire bits
-       21 public wires
-      307 public wire bits
-        7 ports
-       45 port bits
-      626 cells
-      258   $_AND_
-       42   $_DFFE_PP_
-        2   $_MUX_
-        8   $_NOT_
-       96   $_OR_
-        2   $_SDFF_PN0_
-      218   $_XOR_
+      102 wires
+      177 wire bits
+        4 public wires
+       79 public wire bits
+        4 ports
+       79 port bits
+      100 cells
+       50   $_AND_
+       50   $_XOR_
 
 === design hierarchy ===
 
         +----------Count including submodules.
         | 
-   198119 hbm4_pc_slice
+   245881 hbm4_pc_slice
+    29223 $paramod$751309a7ad6bdb9788cbfc3d6c222ea39a2b2e22\hbm4_cmpl_queue
        46 $paramod\hbm4_dfi_adapter\RD_FIFO_DEPTH=32'00000000000000000000000000100000
-      962   $paramod$5b88013caa1445791f09fc5f38186109d5e34819\hbm4_rd_ptr_fifo
-      212 $paramod\hbm4_link_ecc\RETRY_MAX=s32'00000000000000000000000000000011
+      952   $paramod$5b88013caa1445791f09fc5f38186109d5e34819\hbm4_rd_ptr_fifo
+      215 $paramod\hbm4_link_ecc\RETRY_MAX=s32'00000000000000000000000000000011
      2761   hbm4_sys_ecc
+    86131 $paramod\hbm4_wbuf\MAX_PEND=32'00000000000000000000000001000000
        10 hbm4_addr_decode
       100   $paramod$9b9963c6760a33121ecb680370f84f5139893849\hbm4_hash
       150   $paramod$da2c1f6dd6c44cca88538fb914bd62fedf221f54\hbm4_hash
-      626   $paramod$f47dc8c8509e4939f80c6b05859ca5081a289b4a\hbm4_divc
+      632   $paramod$f47dc8c8509e4939f80c6b05859ca5081a289b4a\hbm4_divc
      1222 hbm4_bank_state
       352 hbm4_col_arb
-      558   $paramod\hbm4_rr_arb\N=32'00000000000000000000000000100000
+      564   $paramod\hbm4_rr_arb\N=32'00000000000000000000000000100000
       724 hbm4_dir_fsm
       396 hbm4_nhi_target
-     8379 hbm4_refresh
-     3518 hbm4_row_arb
-      558   $paramod\hbm4_rr_arb\N=32'00000000000000000000000000100000
-    20732 hbm4_timing_engine
-    32351 hbm4_txn_pool
-    67216 hbm4_wbuf
+     8343 hbm4_refresh
+     3279 hbm4_row_arb
+      564   $paramod\hbm4_rr_arb\N=32'00000000000000000000000000100000
+    20760 hbm4_timing_engine
+    32480 hbm4_txn_pool
     48733 hbm4_wdata_ram
 
         +----------Count including submodules.
         | 
-   162192 wires
-   235727 wire bits
-     3376 public wires
-    76130 public wire bits
-      319 ports
-    15226 port bits
+   200057 wires
+   304330 wire bits
+     3723 public wires
+   106666 public wire bits
+      346 ports
+    25724 port bits
         - memories
         - memory bits
         - processes
-   198119 cells
-    66064   $_AND_
-    31741   $_DFFE_PP_
+   245881 cells
+    84884   $_AND_
+    40757   $_DFFE_PP_
       294   $_DFF_P_
-    20040   $_MUX_
-    11922   $_NOT_
-    54154   $_OR_
-     1282   $_SDFFE_PN0P_
-      256   $_SDFFE_PP0P_
-     1673   $_SDFF_PN0_
-    10693   $_XOR_
-       13 submodules
+    21338   $_MUX_
+    11874   $_NOT_
+    70338   $_OR_
+     1322   $_SDFFE_PN0P_
+     1029   $_SDFFE_PP0P_
+      128   $_SDFFE_PP1P_
+     1684   $_SDFF_PN0_
+    12233   $_XOR_
+       14 submodules
+        1   $paramod$751309a7ad6bdb9788cbfc3d6c222ea39a2b2e22\hbm4_cmpl_queue
         1   $paramod\hbm4_dfi_adapter\RD_FIFO_DEPTH=32'00000000000000000000000000100000
         1   $paramod\hbm4_link_ecc\RETRY_MAX=s32'00000000000000000000000000000011
+        1   $paramod\hbm4_wbuf\MAX_PEND=32'00000000000000000000000001000000
         1   hbm4_addr_decode
         1   hbm4_bank_state
         1   hbm4_col_arb
@@ -440,6 +467,5 @@
         1   hbm4_row_arb
         1   hbm4_timing_engine
         1   hbm4_txn_pool
-        1   hbm4_wbuf
         1   hbm4_wdata_ram
 

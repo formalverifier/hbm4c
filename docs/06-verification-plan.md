@@ -1,6 +1,6 @@
 # 06 — Verification Plan
 
-**HBM4 Memory Controller · Rev 1.4 · fully open-source toolchain**
+**HBM4 Memory Controller · Rev 1.5 · fully open-source toolchain**
 
 ---
 
@@ -207,6 +207,19 @@ property and still only be a sampling argument.
 > nothing about the design as built. Rev 1.4 adds pool assertions `a_alloc_idx_free` and
 > `a_issue_idx_live` / `_addr` / `_tag`, which tie the exported pool indices that write data is
 > stored by to the entries actually allocated and issued.
+>
+> **Status (Rev 1.5):** the harness names differ from this table, and the mapping matters:
+> - **Write buffer.** `fv_wbuf`'s P-WB-5 proves, for an arbitrary block, that the block is tracked
+>   exactly while a write to it is pending, against a count taken from the interface alone, and
+>   P-WB-6 bounds the counts. That is what the intent of P-WB-3 here (a read never issues before a
+>   pending write) needs when the pool issues every write separately. Its absence is OPEN-15.
+> - **Completion queue.** `fv_cmpl_queue` (new, `cmplq` and `cmplq4`) proves P-CQ-1 to P-CQ-7:
+>   no overflow; reads and acks out intact, once each, in order; conservation; exact read
+>   reservation; no completion held while the channel is free; and the ack-wait bound.
+> - **P-NHI-2** (every request produces exactly one response) is proved for the completion queue
+>   only, not for the whole slice, which no proof covers (OPEN-14). The slice tests check it
+>   end to end in strict mode.
+> - **`fv_nhi_target`** no longer assumes A10.
 
 ### 4.8 The capacity limit, stated honestly
 
@@ -439,7 +452,7 @@ timings that are not the ones in the silicon. Track it in
 > datasheet exists. Several criteria have no implementation in the repository: S2 (the regression runs
 > at reduced geometry, `FV_DEFINES ?= -DFV_SMALL`. `FV_DEFINES=` builds production geometry,
 > but only the timing and address-map proofs have been run that way, in their `prove` mode, and
-> no full-scale BMC at depth ≥ 40 exists), S3 (there is no `mcy`; the 77-mutation
+> no full-scale BMC at depth ≥ 40 exists), S3 (there is no `mcy`; the 93-mutation
 > `formal/mutate.sh` stands in for it), S8 (no coverage is collected) and S11 (there is no
 > Icarus flow). §15 lists what is covered.
 
@@ -495,6 +508,7 @@ formal/
   fv_addr_slice_miter.sv      P-MAP-3: slice vs controller decode
   fv_sys_ecc.sv               P-ECC-*
   fv_wbuf.sv                  P-WB-*
+  fv_cmpl_queue.sv            P-CQ-*   (Rev 1.5)
   fv_txn_pool.sv              P-POOL-*
   fv_nhi.sv                   P-NHI-*
   *.sby                       one per block, with prove / bmc_full tasks
@@ -579,14 +593,21 @@ bank group** — constraint C2, measured rather than argued.
 
 ## 15. Rev 1.0 — synthesis, and the rest of A1
 
-### Simulation coverage now (Rev 1.4)
+### Simulation coverage now (Rev 1.5)
 
 | Suite | Level | Geometry | Result |
 |---|---|---|---|
-| `test_slice.py` | pseudo-channel slice | reduced | 11 pass, 1 skipped |
-| `test_slice.py` | pseudo-channel slice | **production** | **12/12 pass** |
+| `test_slice.py` | pseudo-channel slice | reduced | 15 pass, 1 skipped |
+| `test_slice.py` | pseudo-channel slice | **production** | **16/16 pass** |
 | `test_boot.py` | **stack** (4 slices + sequencer at reduced geometry) | reduced | **6/6 pass** |
 | `test_system.py` | **system** (2 stacks, 8 slices, + supervisor) | reduced | **5/5 pass** |
+
+Rev 1.5 added four tests: `test_raw_two_queued_writes`, `test_every_request_answered`,
+`test_rsp_stall_holds_reads` and `test_rsp_backpressure_random`. Each fails on Rev 1.4 RTL at
+both geometries. They run with strict response checking, read data from the DRAM model with
+correct link-ECC codes, a G1/G2 scoreboard, and a per-cycle watcher on the slice-level
+contracts no proof covers. They are the first slice tests to deassert `rsp_ready`, and the first
+to check read data end to end.
 
 Rev 1.4 added `test_write_data_tag_independence`, which drives colliding tags (one tag reused
 across outstanding writes, and tags 64 apart) with every write provably outstanding at once.

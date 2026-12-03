@@ -15,10 +15,12 @@ as corrupted data.
 import random
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import RisingEdge, ClockCycles
+from cocotb.triggers import RisingEdge, FallingEdge, ClockCycles
 
 from hbm4_dram_model import (DramModel, Timing, small_timing, TimingViolation,
                              ROW_NOP, COL_NOP, ROW_NAME, COL_NAME)
+# The link-ECC encoder, written independently of the RTL (see its comment).
+from sys_testbench import ecc_field
 
 # Reduced geometry -- must match hbm4_pkg under -DFV_SMALL
 import os
@@ -28,12 +30,23 @@ import os
 # same failure as using production timings against a reduced-config DUT.
 if os.environ.get("GEOM", "small") == "full":
     N_BANK, N_BG, N_ROW, N_COL_DATA = 32, 4, 32768, 30
+    N_COL_RAW = 32    # columns per row including the ECC ones (hbm4_pkg)
     TQ_DEPTH = 64
     TAG_W = 8
 else:
     N_BANK, N_BG, N_ROW, N_COL_DATA = 8, 2, 8, 15
+    N_COL_RAW = 16
     TQ_DEPTH = 4      # initial credits per NHI port (docs/03 §7)
     TAG_W = 2         # narrowed under FV_SMALL (hbm4_pkg)
+
+# Width of one phase of dfi_col_addr: COL_W in hbm4_pkg, $clog2(N_COL_RAW).
+# Until Rev 1.5 the monitor derived it from N_COL_DATA as
+# (N_COL_DATA + 1).bit_length() - 1, which is right at reduced geometry (4) and
+# one bit short at production (4, not 5). The reference model then folded
+# columns 16-31 onto 0-15, so two different blocks shared one model location.
+# Nothing noticed, because no slice test read data back until Rev 1.5's
+# scoreboard -- which found it as "a read returned another block's data".
+COL_W = (N_COL_RAW - 1).bit_length()
 
 
 class DfiMonitor:
@@ -50,6 +63,11 @@ class DfiMonitor:
         self.cycle = 0
         self.col_log = []          # (phase_cycle, cmd, bank, col)
         self.row_log = []
+        # col_log index of a READ -> what the device held at that address when
+        # the RD command issued (None if never written).  That is the value a
+        # read returns, because a DRAM read samples the array at the command,
+        # not when the data reaches the pins tRL later.
+        self.rd_vals = {}
 
     async def run(self):
         while True:
@@ -70,7 +88,7 @@ class DfiMonitor:
                 if cv:
                     cmd = self._sl(self.dut.dfi_col_cmd, ph, 3)
                     bk = self._sl(self.dut.dfi_col_bank, ph, N_BANK.bit_length() - 1)
-                    cl = self._sl(self.dut.dfi_col_addr, ph, (N_COL_DATA + 1).bit_length() - 1)
+                    cl = self._sl(self.dut.dfi_col_addr, ph, COL_W)
                     # Hand the model the WRITE DATA the controller is actually
                     # driving. Without this the reference array is never written,
                     # and every "did the right data land" check is vacuous --
@@ -79,7 +97,9 @@ class DfiMonitor:
                     wd = None
                     if cmd in (2, 4) and int(self.dut.dfi_wrdata_valid.value):
                         wd = int(self.dut.dfi_wrdata.value)
-                    self.model.col_cmd(t, cmd, bk, cl, wdata=wd)
+                    res = self.model.col_cmd(t, cmd, bk, cl, wdata=wd)
+                    if cmd in (1, 3):
+                        self.rd_vals[len(self.col_log)] = res
                     self.col_log.append((t, cmd, bk, cl))
             self.cycle += 2
 
@@ -126,6 +146,17 @@ class NhiDriver:
         self.outstanding = {}
         self.completed = []
         self.next_tag = 0
+        # rsp_ready policy: None holds it high; otherwise a zero-argument
+        # callable, asked once per cycle, returning the value for that cycle.
+        self.ready_fn = None
+        # Strict response checking (opt-in, because _send_tagged-style tests
+        # deliberately reuse tags): every response must answer exactly one
+        # outstanding request, with the right kind (data for a read, wack for a
+        # write).  Violations collect here; a test asserts the list is empty.
+        self.strict = False
+        self.errors = []
+        self.answered = []          # strict mode: (tag, is_write, blk, wdata, rsp)
+        self.n_sent = 0
 
     async def credit_counter(self):
         while True:
@@ -152,22 +183,50 @@ class NhiDriver:
         await RisingEdge(self.dut.clk)
         self.dut.req_valid.value = 0
         self.credits -= 1
-        self.outstanding[tag] = (is_write, blk, data)
+        self.outstanding[tag] = (is_write, blk, data, self.n_sent)
+        self.n_sent += 1
         return tag
 
     async def collect(self):
+        """Record every response the host ACCEPTS: rsp_valid && rsp_ready.
+
+        Sampled on the falling edge, where everything is stable, after driving
+        rsp_ready for the rising edge that follows -- so "recorded" and "the
+        DUT saw a handshake" are the same event.  Until Rev 1.5 this sampled
+        rsp_valid alone; that is only a handshake while rsp_ready is tied high,
+        and under back-pressure it counts one held response many times.
+        """
         self.dut.rsp_ready.value = 1
         while True:
-            await RisingEdge(self.dut.clk)
+            await FallingEdge(self.dut.clk)
             if not self.dut.rst_n.value:
                 continue
-            if int(self.dut.rsp_valid.value):
+            r = 1 if self.ready_fn is None else int(bool(self.ready_fn()))
+            self.dut.rsp_ready.value = r
+            if r and int(self.dut.rsp_valid.value):
                 tag = int(self.dut.rsp_tag.value)
                 if tag not in self.free_tags:
                     self.free_tags.append(tag)
-                self.completed.append(
-                    (tag, int(self.dut.rsp_data.value),
-                     int(self.dut.rsp_err.value), int(self.dut.rsp_wack.value)))
+                rsp = (tag, int(self.dut.rsp_data.value),
+                       int(self.dut.rsp_err.value), int(self.dut.rsp_wack.value))
+                self.completed.append(rsp)
+                if self.strict:
+                    self._check(rsp)
+
+    def _check(self, rsp):
+        tag, data, err, wack = rsp
+        exp = self.outstanding.pop(tag, None)
+        if exp is None:
+            self.errors.append(f"response for tag {tag} with nothing outstanding "
+                               f"(duplicated or invented): {rsp}")
+            return
+        is_write, blk, wdata, seq = exp
+        if bool(wack) != bool(is_write):
+            self.errors.append(f"tag {tag}: a {'write' if is_write else 'read'} "
+                               f"answered with wack={wack}")
+        if err:
+            self.errors.append(f"tag {tag}: rsp_err={err} on a clean link")
+        self.answered.append((tag, is_write, blk, wdata, seq, data))
 
 
 class ReadReturn:
@@ -181,7 +240,8 @@ class ReadReturn:
 
     Data is returned as ZERO with a ZERO link-ECC code.  The codec is linear, so
     all-zero is a valid codeword and the return path stays clean; a test that
-    wants to check data content sets `self.data_fn`.
+    wants to check data content sets `self.data_fn`, or sets `from_model` to
+    return what the device held at the RD command, with a correct code.
     """
 
     def __init__(self, dut, monitor, tRL):
@@ -189,6 +249,7 @@ class ReadReturn:
         self.queue = []
         self.returned = 0
         self.data_fn = None
+        self.from_model = False
 
     async def run(self):
         seen = 0
@@ -200,15 +261,24 @@ class ReadReturn:
             # Newly observed reads join the queue with their due time.
             while seen < len(self.mon.col_log):
                 t, cmd, bk, cl = self.mon.col_log[seen]
-                seen += 1
                 if cmd in (1, 3):                     # COL_RD / COL_RDA
-                    self.queue.append((t + self.tRL, bk, cl))
+                    self.queue.append((t + self.tRL, bk, cl,
+                                       self.mon.rd_vals.get(seen)))
+                seen += 1
             if self.queue and self.mon.cycle >= self.queue[0][0]:
-                _, bk, cl = self.queue.pop(0)
-                data = self.data_fn(bk, cl) if self.data_fn else 0
+                entry = self.queue.pop(0)
+                bk, cl = entry[1], entry[2]
+                if self.data_fn:
+                    data, code = self.data_fn(bk, cl), 0
+                elif self.from_model:
+                    val = entry[3] if len(entry) > 3 else None
+                    data = val or 0
+                    code = ecc_field(data)
+                else:
+                    data, code = 0, 0
                 self.dut.dfi_rddata_valid.value = 1
                 self.dut.dfi_rddata.value = data
-                self.dut.dfi_rdcode.value = 0
+                self.dut.dfi_rdcode.value = code
                 self.returned += 1
 
 

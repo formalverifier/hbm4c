@@ -23,7 +23,7 @@ PKG       := $(RTL)/pkg/hbm4_pkg.sv $(RTL)/pkg/hbm4_timing_pkg.sv
 # SCALING.md).  Full-scale runs use FV_DEFINES= on the command line.
 FV_DEFINES ?= -DFV_SMALL
 
-PROOFS := divc wdataram addrmap timing bankst colarb rowarb pool wbuf refresh nhi rdfifo ecc ecccache errlog linkecc scrub eccinit csr pmgr initseq
+PROOFS := divc wdataram addrmap timing bankst colarb rowarb pool wbuf cmplq cmplq4 refresh nhi rdfifo ecc ecccache errlog linkecc scrub eccinit csr pmgr initseq
 
 .PHONY: all clean $(PROOFS)
 all: $(PROOFS)
@@ -71,6 +71,18 @@ wbuf:
 	@mkdir -p $(BUILD)
 	$(SV2V) -E Assert -DFORMAL $(FV_DEFINES) --write=$(BUILD)/wbuf.v $(SRCS)
 	$(SBY) -f wbuf.sby
+
+cmplq: SRCS := $(PKG) $(RTL)/fe/hbm4_cmpl_queue.sv fv_cmpl_queue.sv
+cmplq:
+	@mkdir -p $(BUILD)
+	$(SV2V) -E Assert -DFORMAL $(FV_DEFINES) --write=$(BUILD)/cmplq.v $(SRCS)
+	$(SBY) -f cmplq.sby
+
+cmplq4: SRCS := $(PKG) $(RTL)/fe/hbm4_cmpl_queue.sv fv_cmpl_queue.sv
+cmplq4:
+	@mkdir -p $(BUILD)
+	$(SV2V) -E Assert -DFORMAL -DCQ_POW2 $(FV_DEFINES) --write=$(BUILD)/cmplq4.v $(SRCS)
+	$(SBY) -f cmplq4.sby
 
 refresh: SRCS := $(PKG) $(RTL)/core/hbm4_refresh.sv fv_refresh.sv
 refresh:

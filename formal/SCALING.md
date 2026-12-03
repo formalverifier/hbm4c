@@ -1,7 +1,7 @@
 # Formal Scaling Argument
 
-**Rev 1.4** · reviewed at each signoff (verification plan criterion S5). Rev 1.4 added §5b and
-updated the counts and the coverage table.
+**Rev 1.5** · reviewed at each signoff (verification plan criterion S5). Rev 1.5 added §5c and
+updated the counts and the coverage table. Rev 1.4 added §5b.
 
 Proofs run at reduced geometry (`FV_SMALL`). This document is the argument that results at
 that scale say something about production silicon.
@@ -118,7 +118,7 @@ addresses**. For those blocks the scaling argument below is not load-bearing at 
 is no gap to bridge.
 
 `FV_SMALL` is retained because it runs in seconds rather than minutes, which is what makes
-`mutate.sh` viable as a per-push gate — 77 mutations across 21 blocks is only tractable at
+`mutate.sh` viable as a per-push gate — 93 mutations across 22 blocks is only tractable at
 reduced scale. (The full-scale timing and address-map proofs still close: re-run with
 `FV_DEFINES=` for Rev 1.4, both pass unbounded at production geometry in under four minutes.)
 
@@ -171,7 +171,7 @@ bounded-checked at 32, with a human argument bridging the two.*
 | RAA overshoot bound | ASSUMPTIONS.md OPEN-5 (system-level) |
 | ECC symbol correction (SEC-DED only) | ASSUMPTIONS.md OPEN-7 |
 | Pool / read-FIFO order proved bounded, not unbounded | ASSUMPTIONS.md OPEN-4, OPEN-6 |
-| Integration: PC slice, stack | **simulated** (Rev 1.4): 12/12 slice at production geometry, 6/6 stack boot at reduced geometry. No proof covers either (ASSUMPTIONS.md OPEN-14) |
+| Integration: PC slice, stack | **simulated** (Rev 1.5): 16/16 slice at production geometry, 6/6 stack boot at reduced geometry. No proof covers either (ASSUMPTIONS.md OPEN-14) |
 | Integration: **system top** | simulated at **reduced geometry only** (2 stacks, 8 slices), boot and control, 5/5. The 256-slice system lints clean but has **never been simulated** |
 | Multi-pseudo-channel and multi-stack interaction | simulation only, by design. Multi-stack boot and control are covered; multi-stack **data traffic** is still unwritten |
 | Out-of-range request completion | ASSUMPTIONS.md OPEN-13 — requests are dropped, not answered |
@@ -246,6 +246,28 @@ that field strictly **wider** than the thing it indexes, or the production-geome
 production-geometry test must be gates. Rev 1.4 removed the dependency instead: write data is
 indexed by pool entry (`alloc_idx` / `issue_idx`), which is always exactly as wide as the RAM it
 indexes.
+
+## 5c. Three more instances in one release (Rev 1.5)
+
+**A proof configuration that closed for the wrong reason.** `fv_cmpl_queue` first ran at read
+queue depth 3 and proved. Rebuilt at depth 4, induction failed: the conservation sums were taken
+at the shadow counters' 4-bit width, and the solver found a wrapped sum that balanced. Depth 3
+had simply not offered that state. The sums are now 32-bit, and both depths are proof targets
+(`cmplq`, `cmplq4`). **A block proof should be run at more than one parameter point,
+including a power of two when production is one.**
+
+**A bug the reduced geometry could not show.** OPEN-17, lost write acks, needs a write to
+issue while read data is returning *and* another deferred ack to be waiting. With 4 credits,
+reduced geometry got every ack in a 400-request probe. Production geometry lost 14 of 213.
+`test_every_request_answered` runs at both. At reduced geometry it fails on Rev 1.4 only
+because the same traffic also trips OPEN-15.
+
+**A testbench width that was right only at reduced geometry.** The DFI monitor derived the
+column-address width from `N_COL_DATA`: 4 bits, right for 16 columns, one short for 32. The
+reference model then folded columns 16–31 onto 0–15 at production geometry. Nothing read data
+back, so nothing could notice. It surfaced the first time a scoreboard did, as reads returning
+another block's data. **Testbench widths come from the same constants as the RTL's** (`COL_W`
+from `N_COL_RAW`), and a production-geometry data check is now part of the regression.
 
 ---
 

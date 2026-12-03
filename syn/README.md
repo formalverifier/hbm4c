@@ -1,13 +1,72 @@
 # Synthesis — area and timing-plausibility evidence
 
-**Rev 1.4** · Yosys 0.68, sv2v 0.0.13 · generic `abc -g simple` mapping and ASAP7 ·
+**Rev 1.5** · Yosys 0.68, sv2v 0.0.13 · generic `abc -g simple` mapping and ASAP7 ·
 `make -C syn`, `yosys sta.ys`
 
 Until this existed the design had been through Verilator lint and forty formal proofs and
 **had never been synthesized**. The entire architecture is justified by a 1 ns core clock
 (docs/02 §3); that number was an assumption with nothing behind it.
 
-## Rev 1.4 re-measurement — read this first
+## Rev 1.5 re-measurement — read this first
+
+Re-run on the Rev 1.5 RTL (production geometry). Rev 1.5 adds the completion queue that makes
+`rsp_ready` back-pressure safe (OPEN-16, OPEN-17) and per-entry pending-write counts in the
+write buffer (OPEN-15). It supersedes the Rev 1.4 section below.
+
+| Metric | Rev 1.4 | **Rev 1.5** |
+|---|---:|---:|
+| Flops per pseudo-channel | 30 412 | **40 380** |
+| Cells, flattened generic mapping | 214 333 | **264 363** |
+| Longest path, 2-input gate levels | 212 | **136** |
+| ASAP7 critical path, as shipped | 2334 ps (~428 MHz) | **2406 ps** (~416 MHz) |
+| ASAP7 area per pseudo-channel | 18 744 µm² | **25 044 µm²**, 47% of it flops |
+| × 256 pseudo-channels | ~4.8 mm² | **~6.4 mm²** |
+
+**Where the 9 968 new flops went:**
+
+| Structure | Bits |
+|---|---:|
+| Read queue: 32 entries × (256 data + 8 tag + 2 status) | 8 512 |
+| Write-ack queue: 64 × 8-bit tags | 512 |
+| Write-buffer pending counts: 128 × 7 bits | 896 |
+| Pointers, counters and the ack-age register | ~50 |
+
+`RD_FIFO_DEPTH` sets the read queue's depth, so it is now an area knob as well as the PHY
+round-trip bound: halving it to 16 saves ~4 300 flops per pseudo-channel, at the cost of
+throttling reads if the PHY round trip exceeds 16 core clocks. The read queue is the price of
+honouring back-pressure. To absorb a sudden `rsp_ready` stall, the controller has to hold
+every read already in flight, which is the bandwidth-delay product. In a real implementation
+it would be a 32 × 266 two-port SRAM, not flops.
+
+**Per block**, generic mapping, unflattened (`rpt/area_by_module.txt`):
+
+| Block | Rev 1.4 cells | **Rev 1.5 cells** | Share |
+|---|---:|---:|---:|
+| `hbm4_wbuf` (write buffer, RAW hazard, pending-write counts) | 67 216 | **86 131** | 35.0% |
+| `hbm4_wdata_ram` (write data, 64 × 32 B) | 48 733 | **48 733** | 19.8% |
+| `hbm4_txn_pool` | 32 351 | **32 480** | 13.2% |
+| `hbm4_cmpl_queue` (completion queue, new) | — | **29 223** | 11.9% |
+| `hbm4_timing_engine` | 20 732 | **20 760** | 8.4% |
+| `hbm4_refresh` | 8 379 | **8 343** | 3.4% |
+| slice top-level glue | 7 955 | **7 680** | 3.1% |
+| `hbm4_row_arb` | 3 518 | **3 279** | 1.3% |
+| `hbm4_sys_ecc` (the link-ECC codec) | 2 761 | **2 761** | 1.1% |
+| everything else | 6 474 | **6 491** | 2.6% |
+| **total** | **198 119** | **245 881** | |
+
+**Timing.** The first Rev 1.5 version measured **2963 ps**, +27%. The write buffer's drain had
+become a long path from the column arbiter's grant to the hazard CAM's 128-way priority
+encoder, then an index decode, then a pending count read back through a 128:1 mux. The
+`stime -p` trace showed most of the excess as a single ripple chain. The shipped version
+drains **by match**: each entry uses its own tier-2 match against the issuing write's
+lookup, with no encoded index and no mux. That brought the path to **2406 ps**, +72 ps
+(3%) over Rev 1.4, and the longest generic path to 136 levels, from 212. It cost ~12 000
+generic cells, or ~500 µm² on ASAP7, for per-entry count arithmetic. A shared
+one-hot AND-OR read of the count would recover some of that area. It has not been tried.
+**1 GHz still fails, by ~2.4×.** The remaining 72 ps has not been attributed: abc's path report
+names no nets.
+
+## Rev 1.4 re-measurement (superseded by Rev 1.5 above)
 
 The numbers further down were measured at Rev 1.0 (generic mapping) and Rev 1.1 (ASAP7), on a
 slice that had **no write buffer wired in (that came in Rev 1.2) and no write-data storage at
@@ -141,8 +200,9 @@ merged into one liberty for `abc -liberty`.
 
 ## Headline: the design does not close at 1 GHz
 
-> **Rev 1.4:** as shipped, the critical path is now **2334 ps** (see the top of this file). The
-> table below is the Rev 1.1 measurement, without the write buffer or the write-data RAM.
+> **Rev 1.5:** as shipped, the critical path is **2406 ps** (Rev 1.4: 2334 ps; see the top of
+> this file). The table below is the Rev 1.1 measurement, without the write buffer or the
+> write-data RAM.
 
 | Metric | Value |
 |---|---|

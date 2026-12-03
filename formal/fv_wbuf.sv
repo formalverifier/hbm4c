@@ -32,8 +32,12 @@ module fv_wbuf
   input row_t                rd_row,
   input col_t                rd_col,
   input logic                drain_valid,
-  input logic [WBUF_IDX_W-1:0] drain_idx
+  // An arbitrary block, chosen by the solver and then held: P-WB-5 is proved
+  // for this one block, and therefore for every block.
+  input logic [HAZ_TAG_W-1:0] watch_tag
 );
+
+  localparam int unsigned CNT_W = $clog2(TQ_DEPTH + 1);
 
   logic                  wr_ready, wr_coalesced, rd_hazard, rd_forward;
   logic [WBUF_IDX_W-1:0] rd_haz_idx;
@@ -41,17 +45,18 @@ module fv_wbuf
   logic [WBUF_DEPTH-1:0]                b_valid, b_be_full;
   logic [WBUF_DEPTH-1:0][HAZ_TAG_W-1:0]  b_tag;
   logic [WBUF_DEPTH-1:0][HAZ_HASH_W-1:0] b_hash;
+  logic [WBUF_DEPTH-1:0][CNT_W-1:0]      b_cnt;
 
-  hbm4_wbuf dut (
+  hbm4_wbuf #(.MAX_PEND(TQ_DEPTH)) dut (
     .clk (clk), .rst_n (rst_n),
     .wr_valid (wr_valid), .wr_bank (wr_bank), .wr_row (wr_row), .wr_col (wr_col),
     .wr_be (wr_be), .wr_ready (wr_ready), .wr_coalesced (wr_coalesced),
     .rd_valid (rd_valid), .rd_bank (rd_bank), .rd_row (rd_row), .rd_col (rd_col),
     .rd_hazard (rd_hazard), .rd_forward (rd_forward), .rd_haz_idx (rd_haz_idx),
-    .drain_valid (drain_valid), .drain_idx (drain_idx),
+    .drain_valid (drain_valid),
     .occupancy (occupancy),
     .dbg_valid (b_valid), .dbg_tag (b_tag), .dbg_be_full (b_be_full),
-    .dbg_hash (b_hash)
+    .dbg_hash (b_hash), .dbg_cnt (b_cnt)
   );
 
   // ---- reset (ASSUMPTION A1) ----------------------------------------------
@@ -60,11 +65,6 @@ module fv_wbuf
   always @(*) if (!f_past_valid) assume (!rst_n);
   always @(posedge clk) if (f_past_valid) assume (rst_n);
 
-  // Only drain entries that exist.  The direction FSM issues from the buffer,
-  // so it never drains an empty slot.
-  always @(*)
-    if (f_past_valid && rst_n && drain_valid)
-      assume (b_valid[drain_idx]);
 
   // ---- an INDEPENDENT model of "is this block pending?" --------------------
   // Deliberately does not use the DUT's hash at all.  It recomputes the tag
@@ -82,6 +82,16 @@ module fv_wbuf
     for (int unsigned i = 0; i < WBUF_DEPTH; i++)
       if (b_valid[i] && (b_tag[i] == ref_rd_tag)) ref_match = 1'b1;
   end
+
+  // A drain is a write issuing, looked up on the rd_* port in the same
+  // cycle, and an issuing write always has an entry: the slice inserts every
+  // write the pool accepts and drains once per issue.  Asserted there as
+  // a_wr_issue_hits (checked in simulation; no proof covers the slice).  The
+  // DUT itself would do nothing on a miss -- it drains by match -- but the
+  // reference count below must not count a drain that drained nothing.
+  always @(*)
+    if (f_past_valid && rst_n && drain_valid)
+      assume (rd_valid && ref_match);
 
   // ---- strengthening invariant for k-induction ----------------------------
   //
@@ -153,15 +163,113 @@ module fv_wbuf
       p_ready_correct: assert (wr_ready == (occupancy < (WBUF_IDX_W+1)'(WBUF_DEPTH)));
     end
 
+  // ---- P-WB-5: an entry lives exactly as long as a write to its block ------
+  //
+  // Rev 1.5.  The transaction pool issues every write separately, so the
+  // buffer sees one drain per write.  If two writes to a block are pending and
+  // one drains, the block is STILL pending, and a read of it must still be
+  // held back.  Rev 1.4 freed the entry on the first drain -- OPEN-15, a read
+  // returning the first write's data while the second was still queued --
+  // and nothing here could see it: P-WB-1 only asks whether the hazard
+  // answer matches the entries, and the entries themselves were wrong.
+  //
+  // So the reference here is NOT the entries.  It is an independent count of
+  // the writes to one arbitrary block that have gone in and not yet drained,
+  // taken from the interface alone.
+  always @(posedge clk)
+    if (f_past_valid) assume (watch_tag == $past(watch_tag));
+
+  // ASSUMPTION A11: at most TQ_DEPTH writes pending at once.  Each pending
+  // write holds a transaction-pool entry; the slice inserts into the buffer
+  // only when the pool accepts (pool_alloc_ready) and drains once per issue.
+  logic [CNT_W:0] n_all, n_watch;
+  logic           wr_is_watch, drain_is_watch;
+  assign wr_is_watch    = ({wr_bank, wr_row, wr_col} == watch_tag);
+  assign drain_is_watch = ({rd_bank, rd_row, rd_col} == watch_tag);
+
+  always @(*)
+    if (f_past_valid && rst_n && wr_valid)
+      assume (n_all < (CNT_W+1)'(TQ_DEPTH));
+
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      n_all   <= '0;
+      n_watch <= '0;
+    end else begin
+      case ({wr_valid, drain_valid})
+        2'b10:   n_all <= n_all + 1'b1;
+        2'b01:   n_all <= n_all - 1'b1;
+        default: ;
+      endcase
+      case ({wr_valid && wr_is_watch, drain_valid && drain_is_watch})
+        2'b10:   n_watch <= n_watch + 1'b1;
+        2'b01:   n_watch <= n_watch - 1'b1;
+        default: ;
+      endcase
+    end
+  end
+
+  logic           watch_hit;
+  logic [CNT_W-1:0] watch_cnt;
+  logic [CNT_W+WBUF_IDX_W:0] cnt_sum;
+  always_comb begin
+    watch_hit = 1'b0;
+    watch_cnt = '0;
+    cnt_sum   = '0;
+    for (int unsigned i = 0; i < WBUF_DEPTH; i++) begin
+      if (b_valid[i] && (b_tag[i] == watch_tag)) begin
+        watch_hit = 1'b1;
+        watch_cnt = b_cnt[i];
+      end
+      if (b_valid[i]) cnt_sum = cnt_sum + (CNT_W+WBUF_IDX_W+1)'(b_cnt[i]);
+    end
+  end
+
+  always @(posedge clk)
+    if (f_past_valid && rst_n) begin
+      // The block is tracked if and only if a write to it is pending ...
+      p_pending_tracked: assert (watch_hit == (n_watch != '0));
+      // ... and the entry counts exactly the pending writes.
+      if (watch_hit)
+        p_count_exact: assert ((CNT_W+1)'(watch_cnt) == n_watch);
+      // A write is never refused: under A11 there is always a free entry or
+      // one to coalesce into.  A refused write would be an untracked write.
+      if (wr_valid)
+        p_write_taken: assert (wr_ready || wr_coalesced);
+    end
+
+  // ---- P-WB-6: counts are sane ---------------------------------------------
+  // Also the induction strengthening for P-WB-5: the counts over all entries
+  // add up to the writes pending, so no entry can hold a count no write owns.
+  always @(posedge clk)
+    if (f_past_valid && rst_n) begin
+      for (int unsigned i = 0; i < WBUF_DEPTH; i++)
+        if (b_valid[i]) begin
+          p_cnt_nonzero: assert (b_cnt[i] != '0);
+          p_cnt_bound  : assert (b_cnt[i] <= CNT_W'(TQ_DEPTH));
+        end
+      p_cnt_sum: assert (cnt_sum == (CNT_W+WBUF_IDX_W+1)'(n_all));
+    end
+
   // ---- reachability --------------------------------------------------------
   // Without these the properties above could all hold vacuously in a buffer
   // that never accepts anything.
+  logic drain_keeps;
+  assign drain_keeps = drain_valid && (b_cnt[rd_haz_idx] > CNT_W'(1));
+
   always @(posedge clk) if (f_past_valid && rst_n) begin
     c_hazard   : cover (rd_hazard);
     c_forward  : cover (rd_forward);
     c_partial  : cover (rd_hazard && !rd_forward);   // must wait for the drain
     c_coalesce : cover (wr_coalesced);
     c_full     : cover (occupancy == (WBUF_IDX_W+1)'(WBUF_DEPTH));
+    // Rev 1.5: two writes to one block pending, one drains, block still held
+    c_drain_keeps  : cover (drain_keeps && rd_hazard);
+    // a write to a block arrives as its last pending write drains
+    c_drain_coal_same: cover (drain_valid && wr_coalesced
+                              && ({wr_bank, wr_row, wr_col} == {rd_bank, rd_row, rd_col})
+                              && (b_cnt[rd_haz_idx] == CNT_W'(1)));
+    c_count_max    : cover (watch_hit && (watch_cnt == CNT_W'(TQ_DEPTH)));
   end
 
 endmodule

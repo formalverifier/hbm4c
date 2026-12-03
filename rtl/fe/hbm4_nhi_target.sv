@@ -75,6 +75,11 @@ module hbm4_nhi_target
   // core cannot be stalled instantly, so exactly one beat of elasticity is
   // required -- and exactly one is enough, because cmpl_ready then back-
   // pressures the core in the following cycle.
+  //
+  // "Back-pressures the core" is a contract on the producer, and until Rev 1.5
+  // the slice did not keep it: it presented completions without looking at
+  // cmpl_ready, and every one offered while this buffer was full was lost
+  // (OPEN-16).  hbm4_cmpl_queue is the producer that honours it.
   logic                  skid_v;
   tag_t                  skid_tag;
   logic [DFI_DATA_W-1:0] skid_data;

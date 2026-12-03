@@ -297,17 +297,34 @@ module hbm4_pc_slice
   // is re-granted later and by then the blocking write is gone. Blocking without
   // forcing the drain would livelock: the arbiter would re-grant the same read
   // forever while the write it waits on never issues.
+  //
+  // ONE WBUF COUNT PER POOL WRITE (Rev 1.5).  Every write the pool accepts is
+  // counted into its block's entry in the same cycle, and every write issue
+  // takes exactly one count back out.  So the entry for a block lives exactly
+  // as long as some write to that block is still in the pool -- which is the
+  // condition a read has to wait on.  Rev 1.4 freed the entry on the FIRST
+  // write's issue, so a second queued write to the block lost its protection
+  // (OPEN-15).  Two details keep the correspondence exact:
+  //   * the insert is gated by pool_alloc_ready, like the write-data store: a
+  //     write the pool did not take must not leave a count that no issue will
+  //     ever remove (that would block reads of the block forever);
+  //   * a drain removes the count of the entry the issuing write's own lookup
+  //     matched, and nothing if it matched none.  An issuing write always hits
+  //     its own entry (a_wr_issue_hits below).  Rev 1.4 drained by the CAM's
+  //     encoded index instead, which on a miss was the encoder's default --
+  //     ANOTHER block's entry.
   logic raw_hazard, raw_forward, raw_block;
   logic wbuf_ready, wbuf_coalesced;
   logic [WBUF_DEPTH-1:0]                 wb_dbg_valid, wb_dbg_be_full;
   logic [WBUF_DEPTH-1:0][HAZ_TAG_W-1:0]  wb_dbg_tag;
   logic [WBUF_DEPTH-1:0][HAZ_HASH_W-1:0] wb_dbg_hash;
+  logic [WBUF_DEPTH-1:0][$clog2(TQ_DEPTH+1)-1:0] wb_dbg_cnt;
   logic [WBUF_IDX_W-1:0] raw_idx;
   logic [WBUF_IDX_W:0]   wbuf_occ;
 
-  hbm4_wbuf u_wbuf (
+  hbm4_wbuf #(.MAX_PEND(TQ_DEPTH)) u_wbuf (
     .clk (clk), .rst_n (rst_n),
-    .wr_valid (dec_valid && !dec_oor && dw_wr[1]),
+    .wr_valid (dec_valid && !dec_oor && dw_wr[1] && pool_alloc_ready),
     .wr_bank  (dec_bank),
     .wr_row   (dec_addr.row),
     .wr_col   (dec_addr.col),
@@ -327,10 +344,10 @@ module hbm4_pc_slice
     .rd_col   (issue_addr.col),
     .rd_hazard (raw_hazard), .rd_forward (raw_forward), .rd_haz_idx (raw_idx),
     .drain_valid (col_fire && (dir == DIR_WRITE)),
-    .drain_idx   (raw_idx),
     .occupancy (wbuf_occ),
     .dbg_valid (wb_dbg_valid), .dbg_tag (wb_dbg_tag),
-    .dbg_be_full (wb_dbg_be_full), .dbg_hash (wb_dbg_hash)
+    .dbg_be_full (wb_dbg_be_full), .dbg_hash (wb_dbg_hash),
+    .dbg_cnt (wb_dbg_cnt)
   );
 
   // Suppress only READS. A write cycle's query is a drain lookup, and its
@@ -377,9 +394,17 @@ module hbm4_pc_slice
   // its model of the DRAM already wrong.  Suppressing legality means no grant is
   // ever produced, so no state advances at all.
   // The *_ok signals are PER-BANK vectors, so the gate is a replicated mask.
+  //
+  // Reads carry a second gate: cq_rd_room, a reservation in the completion
+  // queue.  A read's data comes back a fixed time after issue and cannot be
+  // refused, so the read may only issue if that data is guaranteed somewhere to
+  // land.  This is the path by which rsp_ready back-pressure stops the DRAM
+  // bus (docs/03 H4).  Writes need no such gate: their acks queue in a FIFO
+  // the credit count already bounds.
   logic [N_BANK-1:0] g_rd_ok, g_wr_ok, g_act_ok, g_pre_ok;
   logic              g_ref_req, g_rfm_req;
-  assign g_rd_ok   = rd_ok   & {N_BANK{cmd_en}};
+  logic              cq_rd_room;
+  assign g_rd_ok   = rd_ok   & {N_BANK{cmd_en && cq_rd_room}};
   assign g_wr_ok   = wr_ok   & {N_BANK{cmd_en}};
   assign g_act_ok  = act_ok  & {N_BANK{cmd_en}};
   assign g_pre_ok  = pre_ok  & {N_BANK{cmd_en}};
@@ -433,7 +458,14 @@ module hbm4_pc_slice
     .rdfifo_level (rdfifo_level), .rdfifo_at_limit (rdfifo_limit)
   );
 
-  assign err_rdfifo = rdfifo_of || rdfifo_uf;
+  // err_rdfifo covers the whole read return path: the in-flight FIFO, and since
+  // Rev 1.5 the completion queue (cq_overflow).  Neither can fire
+  // while the PHY returns what it was asked for and the host obeys its credits.
+  // The completion queue's reservation also caps reads in flight at
+  // RD_FIFO_DEPTH, so a PHY slower than budgeted now costs bandwidth rather
+  // than overflowing the in-flight FIFO.
+  logic cq_overflow;
+  assign err_rdfifo = rdfifo_of || rdfifo_uf || cq_overflow;
 
   // Link ECC sits on the return path, between the PHY and the host.
   logic                  lecc_valid, lecc_retry;
@@ -470,47 +502,51 @@ module hbm4_pc_slice
     .dbg_retries (lecc_retries)
   );
 
-  // Writes complete at issue; reads complete when their data returns.  A read
-  // and a write can therefore complete in the same cycle -- the read wins and
-  // the write is deferred, because the read has data that cannot be regenerated
-  // whereas the write completion is only an acknowledgement.
-  logic wack_pending;
-  tag_t wack_tag;
+  // =========================================================================
+  // COMPLETIONS -- hbm4_cmpl_queue
+  //
+  // Writes complete at issue; reads complete when their data returns.  Neither
+  // can be held off, both can happen in the same cycle, and the host may hold
+  // rsp_ready low at any time.  The queue absorbs all three.
+  //
+  // Rev 1.4 did this with a one-deep deferral register and never looked at
+  // cmpl_ready.  A second write issuing while an ack was deferred lost one of
+  // the two acks (OPEN-17: 14 of 213 at production geometry, with rsp_ready
+  // held high), and everything completed during an rsp_ready stall was
+  // dropped (OPEN-16).  Each loss also kept a credit.
+  // =========================================================================
+  // An ack waits behind at most this many read beats (hbm4_cmpl_queue).
+  localparam int unsigned CQ_WACK_MAX = 16;
+  localparam int unsigned CQ_RA = $clog2(RD_FIFO_DEPTH);
+  localparam int unsigned CQ_WA = $clog2(TQ_DEPTH);
+  localparam int unsigned CQ_GW = $clog2(CQ_WACK_MAX + 1);
 
-  always_ff @(posedge clk) begin
-    if (!rst_n) begin
-      wack_pending <= 1'b0;
-    end else begin
-      if (col_fire && (dir == DIR_WRITE) && lecc_valid) begin
-        wack_pending <= 1'b1;
-        wack_tag     <= issue_tag;
-      end else if (wack_pending && cmpl_ready && !lecc_valid) begin
-        wack_pending <= 1'b0;
-      end
-    end
-  end
+  logic [CQ_RA:0]                          cq_resv, cq_rdq_cnt;
+  logic [CQ_RA-1:0]                        cq_rdq_rptr;
+  logic [RD_FIFO_DEPTH-1:0][TAG_W-1:0]     cq_rdq_tag;
+  logic [RD_FIFO_DEPTH-1:0][DFI_DATA_W-1:0] cq_rdq_data;
+  logic [RD_FIFO_DEPTH-1:0][1:0]           cq_rdq_err;
+  logic [CQ_WA:0]                          cq_wkq_cnt;
+  logic [CQ_WA-1:0]                        cq_wkq_rptr;
+  logic [TQ_DEPTH-1:0][TAG_W-1:0]          cq_wkq_tag;
+  logic [CQ_GW-1:0]                        cq_wk_age;
 
-  always_comb begin
-    if (lecc_valid) begin
-      cmpl_valid = 1'b1;
-      cmpl_tag   = rd_tag;
-      cmpl_wr    = 1'b0;
-      cmpl_data  = lecc_data;
-      cmpl_err   = lecc_err;
-    end else if (wack_pending) begin
-      cmpl_valid = 1'b1;
-      cmpl_tag   = wack_tag;
-      cmpl_wr    = 1'b1;
-      cmpl_data  = '0;
-      cmpl_err   = 2'd0;
-    end else begin
-      cmpl_valid = col_fire && (dir == DIR_WRITE);
-      cmpl_tag   = issue_tag;
-      cmpl_wr    = 1'b1;
-      cmpl_data  = '0;
-      cmpl_err   = 2'd0;
-    end
-  end
+  hbm4_cmpl_queue #(
+    .RDQ_DEPTH (RD_FIFO_DEPTH), .WKQ_DEPTH (TQ_DEPTH), .WACK_MAX_WAIT (CQ_WACK_MAX)
+  ) u_cq (
+    .clk (clk), .rst_n (rst_n),
+    .rd_issue (col_fire && !raw_block && (dir == DIR_READ)),
+    .rd_room  (cq_rd_room),
+    .rd_valid (lecc_valid), .rd_tag (rd_tag), .rd_data (lecc_data), .rd_err (lecc_err),
+    .wk_valid (col_fire && (dir == DIR_WRITE)), .wk_tag (issue_tag),
+    .cmpl_valid (cmpl_valid), .cmpl_tag (cmpl_tag), .cmpl_wr (cmpl_wr),
+    .cmpl_data (cmpl_data), .cmpl_err (cmpl_err), .cmpl_ready (cmpl_ready),
+    .overflow_err (cq_overflow),
+    .dbg_rd_resv (cq_resv), .dbg_rdq_cnt (cq_rdq_cnt), .dbg_rdq_rptr (cq_rdq_rptr),
+    .dbg_rdq_tag (cq_rdq_tag), .dbg_rdq_data (cq_rdq_data), .dbg_rdq_err (cq_rdq_err),
+    .dbg_wkq_cnt (cq_wkq_cnt), .dbg_wkq_rptr (cq_wkq_rptr), .dbg_wkq_tag (cq_wkq_tag),
+    .dbg_wk_age (cq_wk_age)
+  );
 
   // BUSY MEANS "I AM DRIVING, OR WANT TO DRIVE, THE DRAM BUSES."
   //
@@ -540,14 +576,20 @@ module hbm4_pc_slice
   // Signals read only by assertions or intentionally left open.
   /* verilator lint_off UNUSEDSIGNAL */
   wire _unused = &{1'b0, pool_occ_lists, col_grant,
-                   raw_forward, wbuf_occ, wbuf_ready, wbuf_coalesced,
+                   raw_forward, raw_idx, wbuf_occ, wbuf_ready, wbuf_coalesced,
                    err_wdata, wdata_dbg,
-                   wb_dbg_valid, wb_dbg_tag, wb_dbg_be_full, wb_dbg_hash,
+                   wb_dbg_valid, wb_dbg_tag, wb_dbg_be_full, wb_dbg_hash, wb_dbg_cnt,
                    rdfifo_limit, lecc_retry, lecc_out_idx, lecc_retry_idx, lecc_retries,
+                   cq_resv, cq_rdq_cnt, cq_rdq_rptr, cq_rdq_tag, cq_rdq_data, cq_rdq_err,
+                   cq_wkq_cnt, cq_wkq_rptr, cq_wkq_tag, cq_wk_age,
                    dbg_raa, issue_addr, bk_st[0]};
   /* verilator lint_on UNUSEDSIGNAL */
 
 `ifdef FORMAL
+  // These are checked by NO proof: no formal harness covers this module
+  // (OPEN-14).  They state the cross-module contracts the block proofs assume,
+  // and the simulation tests check the same conditions from outside.
+  //
   // The NHI credit scheme guarantees at most TQ_DEPTH outstanding, so the pool
   // can never be asked for an entry it does not have.  Asserted rather than
   // assumed: if the credit accounting ever drifts, a dropped allocation is
@@ -555,6 +597,18 @@ module hbm4_pc_slice
   always_ff @(posedge clk)
     if (rst_n && dec_valid && !dec_oor)
       a_pool_has_room: assert (pool_alloc_ready);
+
+  // Every issuing write finds its own hazard entry (fv_wbuf assumes drains
+  // name valid entries; this is where that has to be true).
+  always_ff @(posedge clk)
+    if (rst_n && col_fire && (dir == DIR_WRITE))
+      a_wr_issue_hits: assert (raw_hazard);
+
+  // The completion queue's contracts: reads issue only with a reservation, and
+  // nothing ever arrives at a full queue (fv_cmpl_queue A-CQ-1, A-CQ-4).
+  always_ff @(posedge clk)
+    if (rst_n)
+      a_cq_no_overflow: assert (!cq_overflow);
 `endif
 
 endmodule

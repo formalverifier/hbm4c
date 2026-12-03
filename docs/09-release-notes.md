@@ -25,7 +25,128 @@ hash, and the formal property set are coupled by design.
 
 ---
 
-## Rev 1.4 — current
+## Rev 1.5 — current
+
+**Status: the three defects Rev 1.4 found that lose data or responses in normal operation are
+fixed: a stale read with two writes queued to one block (OPEN-15), responses lost under
+`rsp_ready` back-pressure (OPEN-16), and write acks lost under mixed traffic (OPEN-17). Each
+has a test that fails on the Rev 1.4 RTL and passes now. The new read-data scoreboard also
+found a testbench bug, fixed. OPEN-13, OPEN-14 and OPEN-18 stay open.**
+
+### Responses: a completion queue, and back-pressure that reaches the DRAM bus
+
+Two completion sources cannot be told to wait. A read completes when its data comes back
+from the PHY, a fixed time after issue. A write completes when its column command issues.
+Rev 1.4 handed each to `hbm4_nhi_target` in the cycle it happened, without looking at
+`cmpl_ready`, and parked a write that collided with returning read data in a one-deep
+register. The next collision lost an ack (OPEN-17), and anything produced while the host held
+`rsp_ready` low was dropped (OPEN-16). Every loss also kept a credit.
+
+**The fix is a new block, `hbm4_cmpl_queue`**, between the core and the NHI:
+
+* **Write acks** queue in a tag-only FIFO, `TQ_DEPTH` deep. It cannot overflow. Every
+  queued ack belongs to a request whose credit has not returned, and the host has
+  `TQ_DEPTH` credits.
+* **Read data** that cannot be delivered at once waits in a read queue, `RD_FIFO_DEPTH` (32)
+  deep. It cannot overflow either. A column read may issue only while it can reserve a slot,
+  and the slot is held from issue until the response is handed on. So when the host stalls,
+  reads stop issuing after at most 32. **This is the behaviour rule H4 and
+  [02 §6.2](02-architecture.md) always described.** With `rsp_ready` held high nothing waits,
+  so reads in flight are the only limit, and a PHY that meets the existing `RD_FIFO_DEPTH`
+  rule is not throttled.
+* **Reads go first** on the response channel. A waiting ack is overtaken by at most 16 read
+  beats, then takes the next beat. That is a proved bound, so a stream of reads cannot hold an
+  ack, and its credit, indefinitely.
+* **Read latency is unchanged.** A returning read falls straight through when nothing is
+  queued ahead of it. Write acks now take one cycle longer.
+* One side effect: reads in flight can no longer exceed `RD_FIFO_DEPTH`. A PHY slower than
+  budgeted now costs bandwidth instead of overflowing the read-pointer FIFO.
+
+The read queue is the cost: 9 968 more flops per pseudo-channel, mostly the 32-entry read queue: ASAP7 area 18 744 → 25 044 µm² (+34%, ~6.4 mm² for 256) and critical path 2334 → 2406 ps (+3%). See [syn/README.md](../syn/README.md).
+
+### Read-after-write: one count per pending write
+
+`hbm4_wbuf` merges a write to a block that already has a hazard entry into that entry. In
+this integration the pool still issues every write separately, so there are two drains for
+one entry. Rev 1.4 freed the entry on the first, and a read could then overtake the second
+write (OPEN-15, column order **W, R, W**). The entry now counts its pending writes and is freed
+only when the last one issues. `hbm4_pc_slice` inserts into the buffer only when the pool
+accepts (`pool_alloc_ready`, like the write-data store). A write issue now drains **by match**:
+the entry decremented is the one the issuing write's own lookup matched, decided per entry.
+It used to be an encoded index fed back from the CAM. That closes a second, latent hole: with
+no entry for an issuing write, the encoded index fell back to entry 0 and could free **another
+block's** entry. It also takes the CAM's 128-way priority encoder and an index decode off the
+column-issue path (see the timing note below).
+
+### Area and timing
+
+Re-measured on the shipped RTL ([syn/README.md](../syn/README.md)):
+
+* Flops: 30 412 → **40 380** per pseudo-channel, 8 512 of them the read queue.
+* ASAP7 area: 18 744 → **25 044 µm²** (+34%), so ~6.4 mm² for 256 pseudo-channels.
+* Critical path: 2334 → **2406 ps** (+3%). **1 GHz still fails, by ~2.4×.**
+
+The first Rev 1.5 version measured **2963 ps**. Its drain ran from the column grant through
+the hazard CAM's 128-way priority encoder, then an index decode, then a count read back
+through a 128:1 mux. Draining by match removed all three. The longest generic path is now
+136 gate levels, down from 212 in Rev 1.4. `RD_FIFO_DEPTH` is now an area knob: each read-queue
+slot is 266 flops.
+
+### New verification
+
+* **Four slice tests, each of which fails on the Rev 1.4 RTL at both geometries:**
+  * `test_raw_two_queued_writes` (OPEN-15) checks DRAM command order and the data each read returns.
+  * `test_every_request_answered` (OPEN-17) sends 400 mixed requests and requires exactly one correct response each. On Rev 1.4, 12 went unanswered at production geometry.
+  * `test_rsp_stall_holds_reads` (OPEN-16) holds a 1500-cycle stall over 64 reads. Only 33 reads issue during it, against a limit of `RD_FIFO_DEPTH` + 1, and every response arrives afterwards. On Rev 1.4, 63 of 128 went unanswered.
+  * `test_rsp_backpressure_random` (OPEN-16) runs random `rsp_ready` with long stalls. The read queue reached 28 and the ack queue 54, and the ack-wait bound engaged at exactly 16.
+* **Testbench:**
+  * Responses are now recorded on the handshake (`rsp_valid && rsp_ready`), not on `rsp_valid` alone, which under back-pressure counted one held response many times.
+  * A strict mode requires every response to answer exactly one outstanding request of the right kind.
+  * Read data now comes from the DRAM model at the RD command, with a correct link-ECC code.
+  * A scoreboard checks G1, G2 and the final DRAM contents.
+  * A per-cycle watcher checks the slice-level contracts no proof covers.
+* **A testbench bug, found by that scoreboard.** At production geometry the DFI monitor read
+  the column address with 4 bits where `COL_W` is 5. So the reference DRAM model folded columns
+  16–31 onto 0–15, and two blocks shared one model location. No earlier slice test read data
+  back, so no earlier result depended on it. It is fixed.
+* **New proof `cmplq`** (and `cmplq4`, the power-of-two configuration), by k-induction:
+  * P-CQ-1: no overflow.
+  * P-CQ-2 and P-CQ-3: reads and acks come out intact, once each, in order (the payload is stamped in every byte).
+  * P-CQ-4: conservation.
+  * P-CQ-5: the reservation is exactly the reads not yet handed on.
+  * P-CQ-6: a completion is never held back while the channel is free.
+  * P-CQ-7: the ack-wait bound.
+* **`fv_wbuf`:** P-WB-5 checks, against an independent count for an arbitrary block, that the
+  block is tracked exactly while a write to it is pending. P-WB-6 checks that the counts are sane.
+* **`fv_nhi_target` no longer assumes A10**, and every P-NHI property still proves. A11 and
+  A-CQ-1 to A-CQ-4 are new, each with where the slice guarantees it
+  ([formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md)).
+* **93 mutations**, all caught. They include the exact Rev 1.4 write-buffer bug and both
+  Rev 1.4 completion-loss patterns. **46/46 proof tasks pass.**
+* Totals:
+  * Slice: 16 tests, 16/16 at production geometry (15 plus the production-only efficiency test at reduced).
+  * Stack boot 6/6, system 5/5.
+  * Streaming efficiency is unchanged at 98.8%.
+
+A gap in the new proof itself also turned up during this release, and is fixed. At read-queue
+depth 3 the proof closed, but at depth 4 it did not. Its conservation sums wrapped at the shadow counters'
+width, which is the defect class
+[formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md) already records twice. Both depths are now proof
+targets.
+
+### Still open
+
+OPEN-13 (out-of-range requests dropped without a response), OPEN-14 (no proof of the slice or
+the five other modules listed, so the slice-level contracts are checked only in simulation),
+OPEN-18 (`SYSECC_EN = 0` decode), OPEN-9 (link-ECC retry). Also unchanged from Rev 1.4:
+`make -C syn` counts loops in a stale log, five modules unconnected, 1 GHz not closed, DRAM
+timing values are placeholders. At production geometry `tb_stack_top` and `tb_sys_top` fail
+strict lint on a testbench replication width. They have never been part of the regression,
+which runs those tops at reduced geometry.
+
+---
+
+## Rev 1.4
 
 **Status: a host following the interface rules could silently corrupt its own write data.
 Fixed. `make` in `sim/` ran no tests. Fixed. The status sections of these documents described

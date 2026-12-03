@@ -1,6 +1,6 @@
 # 08 — Compliance Matrix
 
-**HBM4 Memory Controller · Rev 1.4**
+**HBM4 Memory Controller · Rev 1.5**
 
 What this controller claims, what it does not, and every value that must be confirmed before
 you can sign off. Written to be handed to a customer's verification lead unedited.
@@ -95,8 +95,8 @@ you can sign off. Written to be handed to a customer's verification lead unedite
 |---|---|---|
 | Native wide interface (NHI) | ✅ | 32 B granularity, tagged, credit-metered |
 | Out-of-order response | ✅ | by design; the host must key on the tag |
-| Same-block RAW hazard | 🚧 | detect and block (`raw_block`) for **one** queued write per block. A second queued write to the same block merges into the first one's entry and is unprotected once the first drains (OPEN-15). Forwarding is not implemented |
-| Write coalescing | 🚧 | hazard-tracking entries merge, but both writes still issue to the DRAM |
+| Same-block RAW hazard | ✅ | detect and block (`raw_block`), with any number of writes to the block queued: each hazard entry counts its pending writes (P-WB-5; OPEN-15 closed in Rev 1.5). Forwarding is not implemented |
+| Write coalescing | 🚧 | hazard-tracking entries merge (with a pending-write count), but both writes still issue to the DRAM |
 | Per-port QoS with aging | 🚧 | `req_qos` is carried, but only the urgent class changes arbitration, and there is no aging (OPEN-11), so starvation is not bounded |
 | **Cross-port ordering** | ❌ | Pseudo-channels are independent memories. Fence in the fabric. |
 | AXI4 / ACE / CHI | ❌ | Bridge in the fabric where one bridge can serve many PCs. Bridging per-PC would cost 256 protocol engines for semantics streaming traffic does not use. |
@@ -108,9 +108,9 @@ you can sign off. Written to be handed to a customer's verification lead unedite
 > `req_last` ([03 §1](03-interface-spec.md)). Write data is stored per transaction, so rule H2
 > (tags unique among outstanding reads) is sufficient. **Out-of-range requests are dropped
 > without a response and their credit is never returned:** `rsp_err = 3` ("access fault") is
-> never generated. Responses are also lost under `rsp_ready` back-pressure (OPEN-16), and some
-> write acknowledgements under mixed traffic (OPEN-17). These are open items, see
-> [09 Release Notes](09-release-notes.md).
+> never generated (OPEN-13, open). Since Rev 1.5 every in-range request is answered exactly
+> once under any `rsp_ready` behaviour: OPEN-16 (responses lost under back-pressure) and OPEN-17
+> (write acks lost under mixed traffic) are closed. See [09 Release Notes](09-release-notes.md).
 
 ---
 
@@ -227,7 +227,7 @@ Copy into your project and fill in:
 | Gate-level timing | **Not covered by the open-source flow** | STA + `eqy` equivalence; vendor tools if available |
 
 **Superseded at Rev 1.0.** The rows above were written when no RTL existed and every entry read
-"planned." RTL now exists and much of it is verified — see the **Rev 1.4 evidence status**
+"planned." RTL now exists and much of it is verified — see the **Rev 1.5 evidence status**
 table below. It supersedes the planning language above (and the Rev 1.0 table after it), and
 separates what is *measured* from what is merely *derived*.
 
@@ -236,9 +236,9 @@ makes the evidence table checkable.
 
 ---
 
-## Rev 1.4 — evidence status
+## Rev 1.5 — evidence status
 
-Re-established for Rev 1.4: every row was re-run or re-measured on the Rev 1.4 RTL.
+Re-established for Rev 1.5: every row was re-run or re-measured on the Rev 1.5 RTL.
 
 | Claim | Evidence | Strength |
 |---|---|---|
@@ -246,31 +246,33 @@ Re-established for Rev 1.4: every row was re-run or re-measured on the Rev 1.4 R
 | Bank group alternates on consecutive column commands (C2) | 4.8% same-BG consecutive pairs at production geometry (3 of 63); 0.0% at reduced geometry | **measured** |
 | Column bus can be saturated | 98.8% utilisation, production geometry, streaming reads (no ECC traffic: inline ECC is not integrated) | **measured** |
 | Write data reaches the DRAM byte-exact | `test_write_read_data`; `test_write_data_tag_independence` with colliding tags, which fails on Rev 1.3 RTL | **measured** |
-| A read never overtakes a queued write (RAW) | holds with one queued write per block (`test_raw_hazard`); **fails with two**: W, R, W observed (OPEN-15) | **FAILS** |
+| A read never overtakes a queued write (RAW) | `test_raw_hazard` (one write), `test_raw_two_queued_writes` (W, W, R and a nine-request chain; fails on Rev 1.4), and a read-data scoreboard on every new slice test. The write buffer's per-block pending count is proved (P-WB-5); the slice wiring is checked every cycle in simulation, not proved (OPEN-14) | **measured** (block **proved**) |
 | Boot configures the device | MRS + PREA + 7 PHY steps observed on the interfaces | **measured** |
 | Link uncorrectable escalates to the host | 4 injected → 4 UE, 4 responses | **measured** |
 | No state survives reset | power-on and mid-operation both tested, one slice | **measured** |
 | Lint | Verilator `-Wall`, `hbm4_sys_top`, clean at production and at reduced geometry | **measured** |
 | Timing-engine and address-path correctness | unbounded proofs, re-run at production geometry (`FV_DEFINES=`) | **proved** |
-| Block proofs | 21 blocks, 42/42 tasks pass at reduced geometry; 77/77 mutations caught. Five blocks prove modules that are not instantiated | **proved** |
+| Block proofs | 22 blocks, 46/46 tasks pass at reduced geometry; 93/93 mutations caught. Five blocks prove modules that are not instantiated | **proved** |
 | Write data stored per transaction | `test_write_data_tag_independence`, `test_write_read_data`. The pool's index exports and the RAM alone are BMC-checked (OPEN-12); no proof covers the slice wiring (OPEN-14) | **measured** |
 | Refresh legality (never to an open bank) | `p_ref_bank_closed`, `p_rfm_bank_closed` | **proved** |
 | Address slice matches controller decode | formal miter, re-run at production geometry | **proved** |
 | SEC-DED(266,256) codec | behaviour proved at 32 bits + exhaustive H-matrix check at 256. Used by link ECC; inline ECC is not integrated | **proved (structurally)** |
 | No combinational loops | `check -assert` | **proved** |
-| 1 GHz operation | **2334 ps on ASAP7 as shipped** (~428 MHz), no wire delay | **FAILS — ~2.3× over budget** |
-| Area | **18 744 µm² per pseudo-channel** on ASAP7 (~4.8 mm² for 256); see [syn/README.md](../syn/README.md) | **measured** |
+| 1 GHz operation | **2406 ps on ASAP7 as shipped** (~416 MHz; Rev 1.4 was 2334 ps), no wire delay | **FAILS — ~2.4× over budget** |
+| Area | **25 044 µm² per pseudo-channel** on ASAP7 (~6.4 mm² for 256; Rev 1.4 was 18 744 µm², the growth is mostly the 32-entry read-response queue); see [syn/README.md](../syn/README.md) | **measured** |
 | Power | no estimate | **NOT established** |
 | ~83% full-workload efficiency | derived from timing parameters only | **NOT measured** |
 | Multi-stack system behaviour | boot and control simulated at reduced geometry (2 stacks, 8 slices), 5/5; no data traffic; the 256-slice system only lints | **partly verified** |
 | Integration completeness | five specified modules are not instantiated: `hbm4_csr`, `hbm4_ecc_cache`, `hbm4_ecc_init`, `hbm4_err_log`, `hbm4_scrub` | **FAILS** (`tools/check_instantiation.sh`) |
-| Every request is answered exactly once | out-of-range requests are dropped (OPEN-13); completions are lost under `rsp_ready` back-pressure (OPEN-16); write acks are lost under mixed traffic, 199 of 213 in a 400-request probe at production geometry (OPEN-17). Each loss leaks a credit | **FAILS** |
+| Every in-range request is answered exactly once | strict response checking on every new slice test: 400 mixed requests with `rsp_ready` high, and random `rsp_ready` with stalls up to 400 cycles, at both geometries. Fails on Rev 1.4 (OPEN-16, OPEN-17). The completion queue is proved: no loss, no duplication, in order (P-CQ-1 to P-CQ-4) | **measured** (block **proved**) |
+| `rsp_ready` back-pressure reaches the DRAM bus | a 1500-cycle stall over 64 reads lets 33 issue (limit `RD_FIFO_DEPTH` + 1) and holds the rest; all are answered afterwards | **measured** |
+| An out-of-range request is answered | dropped with no response, and its credit never returns (OPEN-13) | **FAILS** |
 | DRAM timing values | every value marked `(P)` is a placeholder | **NOT established** |
 
 **The rows marked FAILS, NOT and partly are what stands between this and a tapeout-ready
 deliverable.**
 
-## Rev 1.0 — evidence status (superseded by the Rev 1.4 table above)
+## Rev 1.0 — evidence status (superseded by the Rev 1.5 table above)
 
 Each claim below is marked with what actually backs it, so a reviewer can tell a measured
 result from a derived one.

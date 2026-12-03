@@ -1,0 +1,23 @@
+# Completion queue, power-of-two configuration (-DCQ_POW2: RDQ_DEPTH 4,
+# WACK_MAX_WAIT 3).  Same properties as cmplq.sby; this one covers the pointer
+# wrap the slice actually builds (RD_FIFO_DEPTH = 32).
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 16
+cover: mode cover
+cover: depth 20
+multiclock off
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal cmplq4.v
+prep -top fv_cmpl_queue
+
+[files]
+build/cmplq4.v

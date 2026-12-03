@@ -203,6 +203,41 @@ mutate "wbuf: coalescing disabled (duplicate entries)" ../rtl/fe/hbm4_wbuf.sv \
   "wr_t2[i] = wr_t1[i] && (ent_tag[i] == wr_tag);" \
   "wr_t2[i] = 1'b0;" wbuf
 
+# Rev 1.5 -- per-entry pending-write counts (OPEN-15).  The first mutation IS
+# the Rev 1.4 RTL: a drain freed the entry outright, so a second queued write
+# to the block lost its hazard protection.  P-WB-5 exists to catch it.
+mutate "wbuf: a drain frees the entry outright (the Rev 1.4 OPEN-15 bug)" \
+  ../rtl/fe/hbm4_wbuf.sv \
+  "if (ent_cnt[i] == CNT_W'(1)) ent_valid[i] <= 1'b0;" \
+  "ent_valid[i] <= 1'b0;" wbuf
+
+mutate "wbuf: a coalesced write is not counted" ../rtl/fe/hbm4_wbuf.sv \
+  "2'b10: ent_cnt[i] <= ent_cnt[i] + 1'b1;" \
+  "2'b10: ;" wbuf
+
+mutate "wbuf: drain and coalesce on one entry in one cycle not cancelled" \
+  ../rtl/fe/hbm4_wbuf.sv \
+  "          2'b01: begin" \
+  "          2'b01, 2'b11: begin" wbuf
+
+# Drain by match (Rev 1.5): the entry drained is the one the issuing write's
+# own lookup matched exactly.  Draining on anything weaker frees the wrong
+# entry -- on a tier-1 hash collision, another block's.
+mutate "wbuf: a drain ignores the lookup and hits every entry" \
+  ../rtl/fe/hbm4_wbuf.sv \
+  "drain_v[i] = drain_valid && rd_t2[i];" \
+  "drain_v[i] = drain_valid;" wbuf
+
+mutate "wbuf: a drain trusts the tier-1 hash (collisions drain another block)" \
+  ../rtl/fe/hbm4_wbuf.sv \
+  "drain_v[i] = drain_valid && rd_t2[i];" \
+  "drain_v[i] = drain_valid && rd_t1[i];" wbuf
+
+mutate "wbuf: a new entry starts with no pending write counted" \
+  ../rtl/fe/hbm4_wbuf.sv \
+  "ent_cnt  [free_idx] <= CNT_W'(1);" \
+  "ent_cnt  [free_idx] <= CNT_W'(0);" wbuf
+
 # --- write-data storage (Rev 1.3; indexed by pool entry since Rev 1.4) -----
 # On the write datapath. Corruption here writes the wrong bytes to a correct
 # address, with no error anywhere.
@@ -348,6 +383,53 @@ mutate "nhi: outstanding not decremented on credit return" \
   ../rtl/fe/hbm4_nhi_target.sv \
   "        2'b01: if (outstanding != '0)" \
   "        2'b01: if (1'b0)" nhi
+
+# --- completion queue (Rev 1.5; OPEN-16, OPEN-17) --------------------------
+# Every one of these loses, duplicates, reorders or corrupts a completion, or
+# breaks a capacity promise the slice relies on.  The first two are the Rev 1.4
+# failure classes: a read with nowhere to go, an ack that collides with a read.
+CQ=../rtl/fe/hbm4_cmpl_queue.sv
+mutate "cmplq: a read that cannot fall through is dropped (OPEN-16 class)" $CQ \
+  "assign rq_push = rd_valid && !(rq_empty && rd_out);" \
+  "assign rq_push = rd_valid && !rq_empty;" cmplq
+
+mutate "cmplq: an ack that collides with a returning read is dropped (OPEN-17 class)" $CQ \
+  "assign wq_push = wk_valid;" \
+  "assign wq_push = wk_valid && !rd_valid;" cmplq
+
+mutate "cmplq: an arriving read overtakes queued reads" $CQ \
+  "    end else if (!rq_empty) begin" \
+  "    end else if (!rq_empty && !rd_valid) begin" cmplq
+
+mutate "cmplq: queued data read from the write pointer" $CQ \
+  "cmpl_data = rq_data[rq_rp];" \
+  "cmpl_data = rq_data[rq_wp];" cmplq
+
+mutate "cmplq: reads issue without a reservation" $CQ \
+  "assign rd_room = (resv < (RA+1)'(RDQ_DEPTH));" \
+  "assign rd_room = 1'b1;" cmplq
+
+mutate "cmplq: reservation not taken at issue" $CQ \
+  "2'b10:   resv <= resv + 1'b1;" \
+  "2'b10:   resv <= resv;" cmplq
+
+mutate "cmplq: reservation never released (reads stop for good)" $CQ \
+  "2'b01:   resv <= resv - 1'b1;" \
+  "2'b01:   resv <= resv;" cmplq
+
+mutate "cmplq: a waiting ack never escalates (starvation)" $CQ \
+  "assign wk_urgent = (wk_age >= GW'(WACK_MAX_WAIT));" \
+  "assign wk_urgent = 1'b0;" cmplq
+
+mutate "cmplq: read write pointer does not wrap at a non-power-of-two depth" $CQ \
+  "rq_wp <= (rq_wp == RA'(RDQ_DEPTH-1)) ? '0 : RA'(rq_wp + 1'b1);" \
+  "rq_wp <= RA'(rq_wp + 1'b1);" cmplq
+
+mutate "cmplq: an ack is presented with stale read status" $CQ \
+  "      cmpl_err  = 2'd0;
+    end else if (!rq_empty) begin" \
+  "      cmpl_err  = rq_err[rq_rp];
+    end else if (!rq_empty) begin" cmplq
 
 # --- read-pointer FIFO -----------------------------------------------------
 # This FIFO decides which transaction each returning read belongs to.  Get it

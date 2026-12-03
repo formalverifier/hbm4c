@@ -28,10 +28,37 @@
 // never be filtered out at tier 1.  That is the property the whole structure
 // rests on, and it is PROVED (fv_wbuf p_no_false_negative), not tested -- a
 // test can only sample the tag space.
+//
+// ONE ENTRY PER BLOCK, ONE COUNT PER PENDING WRITE (Rev 1.5).  A write to a
+// block that already has an entry coalesces into it, and the entry counts how
+// many writes to that block are still pending.  A drain is one of those writes
+// issuing; the entry is freed only when the LAST one does.
+//
+// Until Rev 1.4 there was no count: a drain freed the entry outright.  The
+// transaction pool issues every write separately -- coalescing here never
+// merged two DRAM writes -- so with W1(X) and W2(X) both queued, W1's issue
+// cleared the only hazard entry for X while W2 was still pending, and a read
+// of X could then reach the DRAM between them and return W1's data (OPEN-15).
+// Holding the entry until the count reaches zero is what P-WB-5 proves.
+//
+// A DRAIN NAMES NO INDEX.  drain_valid says "the write looked up on the rd_*
+// port this cycle has issued", and the entry that lookup matched is the one
+// drained -- each entry decides from its own tier-2 match.  Rev 1.4 took an
+// encoded drain_idx (the slice fed back rd_haz_idx), which put the CAM's
+// 128-way priority encoder and an index decode in series on the issue path,
+// and gave the drain an index to use even when nothing matched (the encoder's
+// default, entry 0 -- another block's protection).  Draining by match cannot
+// drain without a hit, by construction.
+//
+// The count can never wrap: at most MAX_PEND writes can be pending at all,
+// because each one occupies a transaction-pool entry.
 // ---------------------------------------------------------------------------
 module hbm4_wbuf
   import hbm4_pkg::*;
-(
+#(
+  parameter  int unsigned MAX_PEND = TQ_DEPTH,
+  localparam int unsigned CNT_W    = $clog2(MAX_PEND + 1)
+) (
   input  logic                    clk,
   input  logic                    rst_n,
 
@@ -54,8 +81,9 @@ module hbm4_wbuf
   output logic [WBUF_IDX_W-1:0]   rd_haz_idx,
 
   // ---- drain ---------------------------------------------------------------
+  // The write being looked up on rd_* this cycle has issued: drain the entry
+  // that lookup matches (if none matches, nothing drains).
   input  logic                    drain_valid,
-  input  logic [WBUF_IDX_W-1:0]   drain_idx,
 
   output logic [WBUF_IDX_W:0]     occupancy,
 
@@ -67,7 +95,8 @@ module hbm4_wbuf
   output logic [WBUF_DEPTH-1:0]                  dbg_valid,
   output logic [WBUF_DEPTH-1:0][HAZ_TAG_W-1:0]   dbg_tag,
   output logic [WBUF_DEPTH-1:0]                  dbg_be_full,
-  output logic [WBUF_DEPTH-1:0][HAZ_HASH_W-1:0]  dbg_hash
+  output logic [WBUF_DEPTH-1:0][HAZ_HASH_W-1:0]  dbg_hash,
+  output logic [WBUF_DEPTH-1:0][CNT_W-1:0]       dbg_cnt
 );
 
   // ---- tag and hash --------------------------------------------------------
@@ -92,6 +121,7 @@ module hbm4_wbuf
   logic [HAZ_TAG_W-1:0]       ent_tag  [WBUF_DEPTH];
   logic [HAZ_HASH_W-1:0]      ent_hash [WBUF_DEPTH];
   logic [AG_BYTES-1:0]        ent_be   [WBUF_DEPTH];
+  logic [CNT_W-1:0]           ent_cnt  [WBUF_DEPTH];   // writes still pending
 
   logic [HAZ_TAG_W-1:0]  wr_tag,  rd_tag;
   logic [HAZ_HASH_W-1:0] wr_hash, rd_hash;
@@ -158,39 +188,56 @@ module hbm4_wbuf
 
   // ---- write coalescing ----------------------------------------------------
   // A write hitting a pending write to the same block merges into it: OR the
-  // byte enables.  This is what keeps partial writes off the ECC read-modify-
-  // write path (docs/02-architecture.md 10.4), and it is nearly free given the
-  // hazard structure already exists.
-  logic                  coal_hit;
-  logic [WBUF_IDX_W-1:0] coal_idx;
-  always_comb begin
-    coal_hit = 1'b0;
-    coal_idx = '0;
-    for (int unsigned i = 0; i < WBUF_DEPTH; i++)
-      if (wr_t2[i]) begin
-        coal_hit = 1'b1;
-        coal_idx = WBUF_IDX_W'(i);
-      end
-  end
-
+  // byte enables, and count one more pending write.  docs/02-architecture.md
+  // 10.4 intends coalescing to keep partial writes off the ECC read-modify-
+  // write path; in this integration the pool still issues every write on its
+  // own and every write is a full block, so what coalescing buys here is one
+  // hazard entry per block rather than per write.
+  logic coal_hit;
+  assign coal_hit     = |wr_t2;
   assign wr_coalesced = wr_valid && coal_hit;
 
   // ---- sequential ----------------------------------------------------------
+  // Per entry, from each entry's own match: no count is read through a
+  // WBUF_DEPTH:1 mux on its way to its own update, and no index is encoded
+  // and decoded again.  At most one entry matches either lookup (P-WB-3, no
+  // duplicate tags).
+  //
+  // A drain and a coalesce can land on the SAME entry in one cycle: one write
+  // to the block issues as another arrives.  The +1 and -1 cancel, and the
+  // entry stays valid even if the drain was its last pending write -- freeing
+  // it would drop the new write's protection on its first cycle.
+  logic [WBUF_DEPTH-1:0] drain_v, coal_v;
+  always_comb
+    for (int unsigned i = 0; i < WBUF_DEPTH; i++) begin
+      drain_v[i] = drain_valid && rd_t2[i];
+      coal_v [i] = wr_valid    && wr_t2[i];
+    end
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       ent_valid <= '0;
     end else begin
-      if (drain_valid) ent_valid[drain_idx] <= 1'b0;
+      for (int unsigned i = 0; i < WBUF_DEPTH; i++) begin
+        case ({coal_v[i], drain_v[i]})
+          2'b10: ent_cnt[i] <= ent_cnt[i] + 1'b1;
+          2'b01: begin
+            ent_cnt[i] <= ent_cnt[i] - 1'b1;
+            if (ent_cnt[i] == CNT_W'(1)) ent_valid[i] <= 1'b0;
+          end
+          default: ;                      // neither, or +1 and -1 cancelling
+        endcase
+        if (coal_v[i]) ent_be[i] <= ent_be[i] | wr_be;
+      end
 
-      if (wr_valid) begin
-        if (coal_hit) begin
-          ent_be[coal_idx] <= ent_be[coal_idx] | wr_be;
-        end else if (wr_ready) begin
-          ent_valid[free_idx] <= 1'b1;
-          ent_tag  [free_idx] <= wr_tag;
-          ent_hash [free_idx] <= wr_hash;
-          ent_be   [free_idx] <= wr_be;
-        end
+      // A write to a block with no entry takes a free one.  The free entry is
+      // invalid, so neither a drain nor a coalesce can be touching it.
+      if (wr_valid && !coal_hit && wr_ready) begin
+        ent_valid[free_idx] <= 1'b1;
+        ent_tag  [free_idx] <= wr_tag;
+        ent_hash [free_idx] <= wr_hash;
+        ent_be   [free_idx] <= wr_be;
+        ent_cnt  [free_idx] <= CNT_W'(1);
       end
     end
   end
@@ -207,6 +254,7 @@ module hbm4_wbuf
       dbg_tag    [i] = ent_tag[i];
       dbg_hash   [i] = ent_hash[i];
       dbg_be_full[i] = &ent_be[i];
+      dbg_cnt    [i] = ent_cnt[i];
     end
   end
 

@@ -1,6 +1,6 @@
 # 01 — Product Overview
 
-**HBM4 Memory Controller IP · Rev 1.4**
+**HBM4 Memory Controller IP · Rev 1.5**
 
 A configurable, synthesizable HBM4 memory controller for bandwidth-first accelerators —
 GPUs, NPUs, and tensor engines that need every byte per second the stack can deliver.
@@ -201,11 +201,12 @@ cross-check is not yet in the repository.
 
 ## 8. Maturity
 
-**Rev 1.4 is implemented, and verified with the gaps stated below.** The RTL exists (31
+**Rev 1.5 is implemented, and verified with the gaps stated below.** The RTL exists (32
 modules and 2 packages), is lint-clean at production and reduced geometry, elaborates at full
-256-pseudo-channel scale, and is covered by 42 formal proof tasks and by simulation: 12 slice
+256-pseudo-channel scale, and is covered by 46 formal proof tasks and by simulation: 16 slice
 tests, 6 stack-boot tests, and 5 system-level boot and control tests at reduced geometry. Five
-specified modules are not integrated (item 6 below), and the defects in items 7 and 8 are open.
+specified modules are not integrated (item 6 below), and the defect in item 7 is open. The
+three defects Rev 1.4 found that lose data or responses in normal operation are fixed (item 8).
 
 What it is *not* yet: silicon-ready. See the verification status table below for the
 distinction, which matters more than the revision number.
@@ -219,26 +220,26 @@ pressure eases and the ECC field width doubles. Confirm this first.
 
 ## Verification status at a glance
 
-**Rev 1.4.** Stated so an evaluator does not have to reconstruct it from the release notes.
+**Rev 1.5.** Stated so an evaluator does not have to reconstruct it from the release notes.
 
 | Evidence | Status |
 |---|---|
-| Lint (Verilator `-Wall`) | `hbm4_sys_top` clean (0 diagnostics) at production geometry (256 slices) and at reduced geometry; 31 modules + 2 packages |
+| Lint (Verilator `-Wall`) | `hbm4_sys_top` clean (0 diagnostics) at production geometry (256 slices) and at reduced geometry; 32 modules + 2 packages |
 | Instantiation check | **fails**: five modules not integrated (item 6 below) |
-| Formal (SymbiYosys) | 21 blocks, 42/42 proof tasks pass, 77-mutation coverage harness. 5 blocks prove modules that are not instantiated; 7 modules, including `hbm4_pc_slice`, `hbm4_stack_top` and `hbm4_sys_top`, have no proof |
-| Simulation — slice | 12/12 at production geometry |
+| Formal (SymbiYosys) | 22 blocks, 46/46 proof tasks pass, 93-mutation coverage harness. 5 blocks prove modules that are not instantiated; 7 modules, including `hbm4_pc_slice`, `hbm4_stack_top` and `hbm4_sys_top`, have no proof |
+| Simulation — slice | 16/16 at production geometry, including every-request-answered, `rsp_ready` back-pressure and same-block RAW tests with a read-data scoreboard |
 | Simulation — stack boot | 6/6 at reduced geometry |
 | Simulation — system | 5/5 at reduced geometry (2 stacks, 8 slices), boot and control only; the 256-slice system has **never been simulated** |
 | Synthesis | area + logic depth measured; **no signed timing** |
-| Assumptions outstanding | **A10 is violated by the design** (the slice offers completions the NHI cannot take, OPEN-16). A8 is a host obligation with no shipped checker; A9 holds in simulation, unproved. A1–A3 and A7 are discharged, A4 is closed. See [formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md) |
+| Assumptions outstanding | A8 is a host obligation with no shipped checker. A9, A11 and A-CQ-1 to A-CQ-4 hold by construction in the slice and are checked in simulation, not proved (no proof covers the slice). A10 is retired (Rev 1.5). A1–A3 and A7 are discharged, A4 is closed. See [formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md) |
 
 ### What a customer must know before committing
 
 1. **1 GHz does not currently close.** Measured against ASAP7 (predictive 7 nm, typical
-   corner, no wire delay): **2334 ps** as shipped, i.e. ~428 MHz, against a 1000 ps target.
-   (The earlier 1830–2252 ps figures were measured at Rev 1.1, before the write buffer and the
-   write-data RAM were in the design.) The architecture's central premise — one column
-   command per core clock — fails by ~2.3× as the RTL stands. It needs pipelining of
+   corner, no wire delay): **2406 ps** as shipped, i.e. ~416 MHz, against a 1000 ps target.
+   Rev 1.4 measured 2334 ps; the 1830–2252 ps figures were measured at Rev 1.1, before the
+   write buffer and the write-data RAM were in the design. The architecture's central
+   premise, one column command per core clock, fails by ~2.4× as the RTL stands. It needs pipelining of
    cross-module paths, which has not been attempted. See [syn/README.md](../syn/README.md).
 2. **All DRAM timing values are placeholders** marked `(P)`, pending the device datasheet.
 3. **Link-ECC retry is not available** — `cfg_retry_en` must stay off. Link uncorrectables
@@ -260,10 +261,11 @@ pressure eases and the ECC field width doubles. Confirm this first.
    decodes beyond capacity is never allocated and never answered, and its credit never
    returns; after `TQ_DEPTH` such requests the port has no credits left. `rsp_err = 3`
    ("access fault") is never generated. Found in Rev 1.4, not fixed.
-8. **Three defects lose data or responses in normal operation.** All were found in the Rev 1.4
-   review, confirmed in simulation, and not fixed. A second queued write to the same block loses
-   read-after-write protection, so a read can return stale data (OPEN-15). Any `rsp_ready` stall
-   that coincides with a completion loses it (OPEN-16), so the host must never stall. Write
-   acknowledgements are lost under mixed read/write traffic, 14 of 213 in a production-geometry
-   probe, leaking credits until the port stalls (OPEN-17). See
-   [formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md).
+8. **Fixed in Rev 1.5: three defects that lost data or responses in normal operation.** A
+   second queued write to a block lost read-after-write protection (OPEN-15). Any `rsp_ready`
+   stall lost the completions it coincided with (OPEN-16). Write acknowledgements were lost
+   under mixed traffic (OPEN-17). Each now has a test that fails on Rev 1.4 and passes, and the
+   two blocks changed have new proofs. **The host may now stall `rsp_ready`:** back-pressure
+   stops the DRAM bus and loses nothing, as rule H4 specifies. The cost is a 32-entry read
+   queue per pseudo-channel (ASAP7 area 18 744 → 25 044 µm², critical path 2334 → 2406 ps). See
+   [09 Release Notes](09-release-notes.md).

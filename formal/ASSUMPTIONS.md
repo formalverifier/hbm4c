@@ -1,9 +1,9 @@
 # Formal Assumption Audit
 
-**Rev 1.4** · reviewed at each signoff (verification plan criterion S4). Rev 1.4 updated the
-status lines, added OPEN-13 to OPEN-18, and lists A8–A10 for the first time: `fv_nhi_target`
-has always assumed them, and this audit never recorded them. **A10 is violated by the design**
-(OPEN-16).
+**Rev 1.5** · reviewed at each signoff (verification plan criterion S4). Rev 1.5 closes
+OPEN-15, OPEN-16 and OPEN-17, **retires A10** (the design that violated it is gone, and
+`fv_nhi_target` now proves its properties without it), and adds A11 and A-CQ-1 to A-CQ-4 for
+the two new proofs. Rev 1.4 added OPEN-13 to OPEN-18 and listed A8–A10 for the first time.
 
 Every `assume` is a hole in a proof. A proof over an environment that cannot happen proves
 nothing, so each one is listed here with a justification and the place it is discharged.
@@ -171,22 +171,65 @@ which is consistent with the assumption but checks nothing about a real host.
 if (cmpl_valid) assume (n_cmpl < n_accepted);
 ```
 
-**Status: holds in every simulation, not proved.** No proof covers `hbm4_pc_slice` (OPEN-14).
-The slice completes each request at most once. It can complete fewer (OPEN-13, OPEN-16,
-OPEN-17), which this assumption does not exclude.
+**Status: checked in simulation, not proved.** No proof covers `hbm4_pc_slice` (OPEN-14).
+Since Rev 1.5 the slice tests check it directly: in strict mode (`sim/testbench.py`) every
+response must answer exactly one outstanding request of the right kind, so an invented or
+duplicated completion fails the test. The slice can still complete fewer than it was given
+for out-of-range requests (OPEN-13), which this assumption does not exclude.
 
-## A10 — The core never offers a completion the NHI cannot take
+## ~~A10~~ — RETIRED in Rev 1.5: the core never offers a completion the NHI cannot take
 
-**Where:** `fv_nhi_target` (unnamed before Rev 1.4)
+**Where:** `fv_nhi_target`, until Rev 1.5
 
 ```systemverilog
 if (cmpl_valid) assume (cmpl_ready);
 ```
 
-**Status: VIOLATED by `hbm4_pc_slice` (OPEN-16).** The slice drives `cmpl_valid` for read returns
-and for write issues without looking at `cmpl_ready`. So P-NHI-1's credit conservation holds
-only while the host never deasserts `rsp_ready`. This is the rule at the top of this file: an
-assumption that is only ever assumed is a wish, and this one the design contradicts.
+**Was VIOLATED by `hbm4_pc_slice` (OPEN-16).** The slice drove `cmpl_valid` for read returns
+and for write issues without looking at `cmpl_ready`, so P-NHI-1's credit conservation held
+only while the host never deasserted `rsp_ready`.
+
+**Retired, not discharged.** Rev 1.5 puts `hbm4_cmpl_queue` between the core and the NHI: it
+holds a completion until `cmpl_ready`, which is an ordinary valid/ready handshake. So the
+assumption is no longer needed, and `fv_nhi_target` now lets the environment offer a
+completion at any time. Every P-NHI property still proves (and `mutate.sh`'s "skid buffer
+overwritten while back-pressured" is now caught without the assumption's help).
+
+## A11 — At most `TQ_DEPTH` writes are pending in the write buffer
+
+**Where:** `fv_wbuf` (Rev 1.5)
+
+```systemverilog
+if (wr_valid) assume (n_all < TQ_DEPTH);   // n_all: writes in, minus drains
+```
+
+Each pending write holds a transaction-pool entry, and there are `TQ_DEPTH` of them. It bounds
+the per-entry pending count (`CNT_W` bits), and it guarantees a free entry whenever a write to a
+new block arrives (`WBUF_DEPTH ≥ TQ_DEPTH`).
+
+`fv_wbuf` also assumes that a drain's lookup hits an entry (an issuing write always has one),
+which the slice asserts as `a_wr_issue_hits`.
+
+**Status: holds by construction in the slice, not proved.** `hbm4_pc_slice` inserts into the
+buffer only when the pool accepts (`pool_alloc_ready`) and drains once per write issue. No proof
+covers the slice (OPEN-14). In simulation, `_watch` in `sim/test_slice.py` checks every cycle
+that an issuing write hits its own entry, which fails if the counts and the pool ever disagree.
+
+## A-CQ-1 to A-CQ-4 — The completion queue's environment
+
+**Where:** `fv_cmpl_queue` (Rev 1.5)
+
+| # | Assumption | Where the slice guarantees it |
+|---|---|---|
+| A-CQ-1 | A read issues only while `rd_room` | `g_rd_ok` in `hbm4_pc_slice` is masked by `cq_rd_room` |
+| A-CQ-2 | A read and a write never issue in the same cycle | One column command per cycle, and `dir` picks which |
+| A-CQ-3 | Read data returns only for issued reads | `hbm4_rd_ptr_fifo` pushes on the same `rd_issue` and masks `rd_valid` while empty |
+| A-CQ-4 | At most `TQ_DEPTH` completions are owed at once | Each owed completion is an NHI-outstanding request: P-NHI-1 under A8 (host rule H1) |
+
+**Status: each holds by construction in the slice, not proved** (OPEN-14). A-CQ-1 and A-CQ-4
+are also asserted in the slice as `a_cq_no_overflow`, which no proof compiles. The simulation
+watcher checks the same condition every cycle through `cq_overflow`, which also reaches
+`err_rdfifo`.
 
 ---
 
@@ -217,7 +260,16 @@ been built. Found in the Rev 1.4 review; pre-existing. **To close:** add a secon
 stage, and exercise `SYSECC_EN = 0` in the addrmap miter or a slice simulation. Or declare
 `SYSECC_EN = 0` unsupported.
 
-### OPEN-17 — Write acknowledgements are lost under mixed traffic
+### ~~OPEN-17~~ — CLOSED in Rev 1.5: write acknowledgements were lost under mixed traffic
+
+**Fix:** the one-deep deferral register is gone. Every write's acknowledgement is queued in
+`hbm4_cmpl_queue`'s write-ack FIFO (`TQ_DEPTH` deep, so it cannot overflow: P-CQ-1 under
+A-CQ-4), and the FIFO keeps issue order (P-CQ-3). `test_every_request_answered` sends 400
+mixed requests and requires exactly one correct response each. On the Rev 1.4 RTL it fails
+at production geometry with 12 of 400 unanswered.
+
+The original text is kept below.
+
 
 A write that issues in the same cycle as a read completion has its acknowledgement deferred
 into a single register (`wack_pending` / `wack_tag` in `hbm4_pc_slice`). A second write issued
@@ -233,7 +285,21 @@ every request is answered. Pre-existing. **To close:** a FIFO of pending write a
 deep is always enough), or hold write issue while one is pending. Add a test that every request
 gets exactly one response.
 
-### OPEN-16 — `rsp_ready` back-pressure loses completions
+### ~~OPEN-16~~ — CLOSED in Rev 1.5: `rsp_ready` back-pressure lost completions
+
+**Fix:** `hbm4_cmpl_queue` holds completions until `hbm4_nhi_target` takes them. Read data,
+which cannot be refused once a read has issued, goes into a read queue `RD_FIFO_DEPTH` deep, and
+a read may issue only while it can reserve a slot there (`rd_room`). So when the host stalls,
+reads stop issuing: back-pressure reaches the DRAM bus, as rule H4 says. P-CQ-1 to P-CQ-5 prove
+no overflow, no loss, no duplication, no reordering within a queue and exact reservation
+accounting. A10 is retired. `test_rsp_stall_holds_reads` holds `rsp_ready` low for 1500
+cycles over 64 reads at production geometry. 33 reads issue during the stall (the limit is
+`RD_FIFO_DEPTH` + 1), and every response arrives afterwards with the right data. On Rev 1.4,
+63 of 128 requests went unanswered. `test_rsp_backpressure_random` adds random `rsp_ready`
+and long stalls.
+
+The original text is kept below.
+
 
 `hbm4_nhi_target` accepts a completion only when `cmpl_ready = !skid_v || rsp_ready`.
 `hbm4_pc_slice` presents read returns and write completions without consulting `cmpl_ready`, and
@@ -249,7 +315,26 @@ rest lost. Every test holds `rsp_ready` high. Pre-existing. **To close:** real b
 (stop issuing column commands while completions cannot drain, with a return buffer sized for
 the reads already in flight), and a test that toggles `rsp_ready`.
 
-### OPEN-15 — A second queued write to the same block loses RAW protection
+### ~~OPEN-15~~ — CLOSED in Rev 1.5: a second queued write to a block lost RAW protection
+
+**Fix:** a per-entry pending-write count in `hbm4_wbuf`. Coalescing adds one, a drain
+removes one, and the entry is freed only when the last pending write to the block issues.
+`hbm4_pc_slice` now gates the insert with `pool_alloc_ready`, and a write issue drains by match
+(the entry its own lookup matched, with no encoded index), so counts and pool writes
+correspond one to one. **P-WB-5** proves, for an arbitrary block,
+against a reference count taken from the interface alone, that the block is tracked exactly
+while a write to it is pending. `mutate.sh` re-inserts the Rev 1.4 behaviour (drain frees the
+entry outright), and P-WB-5 catches it. In simulation, `test_raw_two_queued_writes` queues
+`W, W, R` (and a longer chain at production geometry) and checks both the DRAM command order and
+the data returned.
+
+A second, latent defect came out with this one. With no entry for the issuing write, the
+drain index was the CAM's default (entry 0), so the drain could free another block's entry.
+Draining by match cannot do that: no match, no drain. `mutate.sh` checks that weakening the
+match to the tier-1 hash is caught.
+
+The original text is kept below.
+
 
 `hbm4_wbuf` coalesces a write that hits an existing hazard entry: it ORs the byte enables in
 and creates no new entry. Every write issue drains the entry it hits. So with `W1(X)` and
@@ -269,11 +354,13 @@ No proof reads `hbm4_dir_fsm`, `hbm4_dfi_adapter`, `hbm4_seq_rom`, `hbm4_supervi
 `hbm4_pc_slice`, `hbm4_stack_top` or `hbm4_sys_top`. Simulation covers all seven, at slice,
 stack and system level, but nothing proves them.
 
-Two assertions are written inside them anyway: `a_burst_bounded` in `hbm4_dir_fsm` and
-`a_pool_has_room` in `hbm4_pc_slice`. Both sit in `` `ifdef FORMAL `` blocks that no proof
-compiles, and the simulation build does not enable them either, **so they are checked by
-nothing.** They read as verified and are not. P-DIR-1 and P-DIR-2 in the verification plan
-are also unimplemented.
+Assertions are written inside them anyway: `a_burst_bounded` in `hbm4_dir_fsm`, and
+`a_pool_has_room`, `a_wr_issue_hits` and `a_cq_no_overflow` in `hbm4_pc_slice` (the last two
+Rev 1.5). They sit in `` `ifdef FORMAL `` blocks that no proof compiles, and the simulation
+build does not enable them either, **so as assertions they are checked by nothing.** Since
+Rev 1.5 the slice tests check the conditions behind the last two every cycle, from outside
+(`_watch` in `sim/test_slice.py`). P-DIR-1 and P-DIR-2 in the verification plan are also
+unimplemented.
 
 Rev 1.4 does not rely on `a_pool_has_room`: the write-data store is gated by
 `pool_alloc_ready` in the RTL itself.
@@ -294,9 +381,8 @@ response in 3000 cycles, the host was left with 3 of 4 credits, and the NHI's ou
 stuck at 1.
 
 It is reachable only through a host addressing error, but the consequence is a hang rather
-than an error. No proof covers it. `fv_nhi_target` proves the credit accounting of the NHI alone, which is
-correct under A8–A10, but A10 does not hold (OPEN-16), and the leak is in the slice
-(OPEN-14). **To close:** complete
+than an error. No proof covers it. `fv_nhi_target` proves the credit accounting of the NHI
+alone, which is correct under A8 and A9, and the leak is in the slice (OPEN-14). **To close:** complete
 out-of-range requests with `rsp_err = 3`, and add a slice test.
 
 ### OPEN-12 — Write-data integrity is bounded, not proved
@@ -665,14 +751,22 @@ as such**.
 
 ## A recurring defect class: property arithmetic that silently wraps
 
-**Twice now** a property has been quietly neutered by its own constant overflowing:
+**Three times now** property arithmetic has wrapped:
 
 - `ROW_W'(N_ROW)` — `N_ROW` is `2^ROW_W`, so the cast truncated to 0 and `row < N_ROW`
   became `row < 0`.
 - `cfg_rfm_thresh + 8'd1` — at threshold 255 this wraps to 0, so `raa <= thresh+1` became
   `raa <= 0`.
+- Rev 1.5, `fv_cmpl_queue`: the conservation sums (`owed == inflight + queued`) were taken
+  at the 4-bit width of the shadow counters. At `RDQ_DEPTH` 3 the proof closed. At 4,
+  k-induction started from a state where an in-flight count of 14 plus two queued reads
+  wrapped to a consistent-looking total, and reported a spurious overflow. The sums are now
+  32-bit, the in-flight count is bounded explicitly, and both depths are proof targets
+  (`cmplq`, `cmplq4`).
 
-Both failed loudly, which is the only reason they were caught. A property whose constant
+All three failed loudly, which is the only reason they were caught. The third shows the
+other hazard: **a proof at one configuration that closes is not evidence that the invariants are
+right.** A property whose constant
 wraps the *other* way would pass vacuously and never be noticed. **Widen before adding, and
 be suspicious of any comparison against a parameter-derived constant.**
 

@@ -70,10 +70,12 @@ module fv_nhi_target
     if (f_past_valid && rst_n && req_valid)
       assume (outstanding < (TQ_IDX_W+1)'(TQ_DEPTH));
 
-  // The core does not produce a completion the buffer cannot take.
-  always @(*)
-    if (f_past_valid && rst_n && cmpl_valid)
-      assume (cmpl_ready);
+  // No assumption on cmpl_ready (Rev 1.5).  Until Rev 1.4 this harness assumed
+  // "the core does not produce a completion the buffer cannot take" (A10) --
+  // and hbm4_pc_slice broke it on every rsp_ready stall (OPEN-16).  The core
+  // side is now hbm4_cmpl_queue, which holds a completion until cmpl_ready,
+  // so the environment here is free to offer completions at any time and the
+  // properties below must hold regardless.
 
   // ---- ASSUMPTION A9: exactly one completion per accepted request ---------
   // The core never completes work it was never given.  Without this the free

@@ -1,6 +1,6 @@
 # 07 — Performance Guide
 
-**HBM4 Memory Controller · Rev 1.4**
+**HBM4 Memory Controller · Rev 1.5**
 
 Expected numbers, how to choose an address map, how to tune, and how to debug a controller
 that is not delivering.
@@ -195,10 +195,13 @@ waiting on you. At 32 GB/s per pseudo-channel, a port that cannot accept a respo
 clock will cap that PC. Buffer in the fabric rather than back-pressuring the controller —
 back-pressure on `rsp_ready` propagates all the way to the DRAM bus and idles it.
 
-> **Status (Rev 1.4):** in the RTL it does not propagate. A stall that coincides with a
-> completion loses the response and its credit (OPEN-16 in
-> [formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md)), so keep `rsp_ready` high. There is no
-> `IRQ_STATUS` bit 7 or `QUEUE_OCC`; see the note at the top of §3.
+> **Status (Rev 1.5):** this is now what the RTL does. While `rsp_ready` is low, completions
+> wait in `hbm4_cmpl_queue`. Once its `RD_FIFO_DEPTH` read slots are spoken for, no more reads
+> issue, and nothing is lost. Measured: a 1500-cycle stall over 64 reads let 33 issue and
+> held the rest (`test_rsp_stall_holds_reads`). With `rsp_ready` held high the queue costs
+> nothing: streaming efficiency is 98.8%, as in Rev 1.4. Until Rev 1.4 a stall lost the
+> completions it coincided with (OPEN-16, closed). There is no `IRQ_STATUS` bit 7 or
+> `QUEUE_OCC`; see the note at the top of §3.
 
 ---
 

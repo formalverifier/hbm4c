@@ -1,6 +1,6 @@
 # 03 — Interface Specification
 
-**HBM4 Memory Controller · Rev 1.4**
+**HBM4 Memory Controller · Rev 1.5**
 
 Signal-level definition of every controller boundary, with timing diagrams. This is the
 document to hand to whoever writes the fabric adapter, the PHY glue, or the driver.
@@ -127,11 +127,13 @@ and leave them enabled in simulation.
 > with its request. H2 is unchanged, and it is sufficient: write data is stored per transaction
 > (by transaction-pool entry), so reusing a tag across outstanding writes is safe. Rev 1.3
 > stored it by tag, and a tag reused that way, or two tags 64 apart, corrupted a queued write.
-> **H4 is stricter in the RTL than written: do not deassert `rsp_ready` at all.** The slice does
-> not honour back-pressure, so any stall that coincides with a completion loses that response
-> and its credit (OPEN-16 in [formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md)). The stall
-> watchdog is fixed at 65 535 cycles (there is no `RSP_STALL_MAX` parameter) and reported on
-> `err_stall`, which feeds `irq_status`. **No NHI protocol checker ships:** the assertions named
+> **H4 holds as written (Rev 1.5).** The host may hold `rsp_ready` low for any length of
+> time. Responses wait and none is lost: they queue in `hbm4_cmpl_queue`, and once its read
+> queue (`RD_FIFO_DEPTH` deep) is spoken for, reads stop issuing. So the back-pressure reaches
+> the DRAM bus, as the table says. Until Rev 1.4 any stall that coincided with a completion lost
+> that response and its credit (OPEN-16, closed). The stall watchdog is fixed at 65 535 cycles
+> (there is no `RSP_STALL_MAX` parameter) and reported on `err_stall`, which feeds
+> `irq_status`. **No NHI protocol checker ships:** the assertions named
 > above do not exist in the repository, and H1 exists only as an assumption inside
 > `fv_nhi_target`.
 
@@ -144,12 +146,15 @@ and leave them enabled in simulation.
 - **G2** Writes to the same block on the same port complete in order.
 - **G3** `rsp_wack` is issued only once the write is visible to subsequent reads.
 
-> **Status (Rev 1.4): G1 does not hold when two writes to the same block are queued.** The
-> second write merges into the first one's hazard entry, and the first write's issue clears it,
-> so a following read can overtake the second write and return the first write's data
-> (OPEN-15, confirmed in simulation). G1 holds when only one write to the block is queued. Under
-> mixed traffic some `rsp_wack` responses are lost altogether (OPEN-17). See
-> [formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md).
+> **Status (Rev 1.5): G1, G2 and G3 hold, with any number of writes to a block queued.** The
+> write buffer counts the writes pending on each block and holds the read until the last has
+> issued (P-WB-5). Write acks leave in issue order (P-CQ-3), and the pool issues writes to one
+> bank in arrival order, so G2 holds. An ack is sent no earlier than its write's column
+> command, so G3 holds. Until Rev 1.4 a second queued write to a block lost its protection
+> (OPEN-15), and under mixed traffic some `rsp_wack` responses were lost altogether (OPEN-17).
+> Both are closed. A read sent *before* a write to the same block may return either the old or
+> the new value. G1–G3 do not order that pair, and a host that needs the old value must wait
+> for the read's response before sending the write.
 
 **Not guaranteed:**
 
@@ -322,7 +327,7 @@ Parameters that change the interfaces:
 | `WD_SKEW` | 8 | how far write data may lag its request |
 | `SYSECC_EN` | 1 | usable capacity 15/16; enables `req_poison` |
 | `RSP_STALL_MAX` | 256 | when a stalled `rsp_ready` raises an IRQ |
-| `RD_FIFO_DEPTH` | 32 | maximum tolerable PHY read round trip |
+| `RD_FIFO_DEPTH` | 32 | maximum tolerable PHY read round trip. Since Rev 1.5 also the depth of the read-response queue, so at most this many reads are in flight or waiting for the host |
 
 > **Status (Rev 1.4):** `N_STACK`, `TQ_DEPTH` and `SYSECC_EN` are `hbm4_pkg` parameters, and
 > `RD_FIFO_DEPTH` is a `hbm4_pc_slice` parameter. `WD_SKEW` and `RSP_STALL_MAX` do not exist.

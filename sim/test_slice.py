@@ -9,7 +9,7 @@ why it is here and why it checks state rather than just "nothing exploded".
 import os
 import random
 import cocotb
-from cocotb.triggers import RisingEdge, ClockCycles
+from cocotb.triggers import RisingEdge, FallingEdge, ClockCycles
 
 from testbench import setup, N_BANK, N_COL_DATA, TQ_DEPTH, TAG_W
 from hbm4_dram_model import TimingViolation
@@ -555,3 +555,319 @@ async def test_raw_hazard(dut):
 
     dut._log.info(f"RAW ordering held: {len(tw)} writes, {len(tr)} reads, "
                   f"no read overtook a write to the same block")
+
+
+# ---------------------------------------------------------------------------
+# Rev 1.5: every request answered, under back-pressure, with RAW intact.
+#
+# These are the tests for OPEN-15, OPEN-16 and OPEN-17. All three bugs passed
+# every test above, for the same reason: no test checked that each request got
+# exactly one response, no test let rsp_ready go low, and no test queued two
+# writes to one block. Each test below FAILS on the Rev 1.4 RTL.
+# ---------------------------------------------------------------------------
+
+def _rd_fifo_depth(dut):
+    """RD_FIFO_DEPTH as built, from the width of the level counter it sizes
+    ($clog2(RD_FIFO_DEPTH)+1 bits). It is also the completion queue's read
+    depth, so it bounds how many reads can issue while the host stalls."""
+    return 1 << (len(dut.sts_rdfifo_level) - 1)
+
+
+def _new_stats():
+    return {"rdq_max": 0, "wkq_max": 0, "room_low": 0, "age_max": 0, "cycles": 0}
+
+
+async def _watch(dut, viol, st):
+    """Per-cycle checks on contracts no proof covers (hbm4_pc_slice has no
+    formal harness, OPEN-14): an issuing write always finds its own hazard
+    entry, and the completion queue never overflows. Also gathers evidence that
+    the queue was exercised at all, so a pass is not vacuous.
+
+    The completion-queue signals are looked up tolerantly so the same tests
+    can be pointed at the Rev 1.4 RTL, which has none, and fail there for the
+    reason that matters -- lost responses, stale data -- not a missing name."""
+    u = dut.u_dut
+
+    def sig(name):
+        try:
+            return getattr(u, name)
+        except AttributeError:
+            return None
+
+    fire, dirn, haz = u.col_fire, getattr(u, "dir"), u.raw_hazard
+    over, rdq, wkq, age, room = (sig(n) for n in (
+        "cq_overflow", "cq_rdq_cnt", "cq_wkq_cnt", "cq_wk_age", "cq_rd_room"))
+    while True:
+        await FallingEdge(dut.clk)
+        if not dut.rst_n.value:
+            continue
+        st["cycles"] += 1
+        if int(fire.value) and int(dirn.value) == 1 and not int(haz.value):
+            viol.append(f"cycle {st['cycles']}: a write issued with no hazard "
+                        f"entry -- its drain would remove another block's")
+        if over is None:
+            continue
+        if int(over.value):
+            viol.append(f"cycle {st['cycles']}: completion queue overflow")
+        st["rdq_max"] = max(st["rdq_max"], int(rdq.value))
+        st["wkq_max"] = max(st["wkq_max"], int(wkq.value))
+        st["age_max"] = max(st["age_max"], int(age.value))
+        if not int(room.value):
+            st["room_low"] += 1
+
+
+async def _wait_answered(dut, drv, n, budget=20000):
+    for _ in range(budget // 10):
+        if len(drv.answered) >= n:
+            break
+        await ClockCycles(dut.clk, 10)
+    await ClockCycles(dut.clk, 20)      # anything extra would show up now
+
+
+def _scoreboard(answered):
+    """The host's view of docs/03 1.7, from responses alone.
+
+    G1: a read returns the latest write to its block sent BEFORE it -- or a
+        write sent after it, since a read racing a later write is unordered --
+        but never anything older. Never-written blocks read as 0 here.
+    G2: write acks for one block come back in the order the writes were sent.
+    Returns (violations, last write value per block)."""
+    bad, writes, last = [], {}, {}
+    for (tag, is_w, blk, wdata, seq, data) in sorted(answered, key=lambda a: a[4]):
+        if is_w:
+            writes.setdefault(blk, []).append((seq, wdata))
+            last[blk] = wdata
+    for (tag, is_w, blk, wdata, seq, data) in answered:
+        if is_w:
+            continue
+        ws = writes.get(blk, [])
+        before = [v for (s, v) in ws if s < seq]
+        allowed = ({before[-1]} if before else {0}) | {v for (s, v) in ws if s > seq}
+        if data not in allowed:
+            stale = "an OLDER write's data" if data in {v for _, v in ws} else "data never written"
+            bad.append(f"read #{seq} of block {blk} returned {stale} "
+                       f"({data:#x}); allowed {[hex(v) for v in allowed]}")
+    ack_seq = {}
+    for (tag, is_w, blk, wdata, seq, data) in answered:      # arrival order
+        if is_w:
+            if seq < ack_seq.get(blk, -1):
+                bad.append(f"write #{seq} to block {blk} acked after a later write "
+                           f"to it (G2)")
+            ack_seq[blk] = max(seq, ack_seq.get(blk, -1))
+    return bad, last
+
+
+def _assert_all_answered(dut, drv, model, viol, n):
+    got = len(drv.answered)
+    assert got == n and not drv.outstanding, (
+        f"{n - got} of {n} requests never answered; still outstanding: "
+        f"{sorted(drv.outstanding)[:8]} (NHI outstanding "
+        f"{int(dut.occupancy.value)}, credits {drv.credits}/{TQ_DEPTH})")
+    assert not drv.errors, f"bad responses: {drv.errors[:3]}"
+    assert drv.credits == TQ_DEPTH, \
+        f"credits did not all come back: holding {drv.credits} of {TQ_DEPTH}"
+    assert int(dut.occupancy.value) == 0, "NHI still counts requests outstanding"
+    assert not viol, f"slice contract broken: {viol[:3]}"
+    assert not model.violations, f"timing violations: {model.violations[:3]}"
+    assert int(dut.err_rdfifo.value) == 0, "read return path reported an error"
+    assert int(dut.err_stall.value) == 0, "stall watchdog fired"
+    bad, last = _scoreboard(drv.answered)
+    assert not bad, f"ordering contract broken: {bad[:3]}"
+    # G2 at the device: each block ends up holding its LAST write.
+    stored = sorted(v for v in model.array.values() if v is not None)
+    assert stored == sorted(last.values()), (
+        "the DRAM does not hold the last write to every block -- writes to "
+        "one block landed out of order, or a write was lost")
+
+
+@cocotb.test()
+async def test_raw_two_queued_writes(dut):
+    """OPEN-15: with two writes to a block queued, a read must wait for BOTH.
+
+    Rev 1.4 coalesced the second write into the first one's hazard entry and
+    freed the entry when the first write issued. The read then went to the DRAM
+    between the two writes and returned the first write's data: the column
+    order was W, R, W. Nothing flagged it.
+
+    All requests are queued behind the closed boot gate first, so the pool
+    holds them together -- the state the bug needs -- before anything issues.
+    """
+    drv, mon, model, rdret = await setup(dut, open_gate=False)
+    rdret.from_model = True
+    drv.strict = True
+    viol, st = [], _new_stats()
+    cocotb.start_soon(_watch(dut, viol, st))
+    rng = random.Random(15)
+
+    X = 3
+    # Reduced geometry has 4 credits: W, W, R. Production adds a longer chain.
+    plan = ["W", "W", "R"] + (["W", "W", "W", "R", "W", "R"] if TQ_DEPTH >= 16 else [])
+    vals = []
+    for op in plan:
+        if op == "W":
+            vals.append(rng.getrandbits(256))
+            await drv.send(is_write=True, blk=X, data=vals[-1])
+        else:
+            await drv.send(is_write=False, blk=X)
+    await ClockCycles(dut.clk, 4)
+    assert int(dut.u_dut.pool_occ.value) == len(plan), (
+        "the requests are not all queued together, so the test cannot see the "
+        "bug: " f"{int(dut.u_dut.pool_occ.value)} of {len(plan)} in the pool")
+
+    dut.cmd_en.value = 1
+    await _wait_answered(dut, drv, len(plan))
+    _assert_all_answered(dut, drv, model, viol, len(plan))
+
+    # At the device: the j-th read (pool order is FIFO per bank) must issue
+    # after every write that was sent before it.
+    order = "".join("W" if c in (2, 4) else "R" for (_, c, _, _) in mon.col_log)
+    w_before = [plan[:i].count("W") for i, op in enumerate(plan) if op == "R"]
+    j = 0
+    for p, c in enumerate(order):
+        if c == "R":
+            assert order[:p].count("W") >= w_before[j], (
+                f"column order {order}: read {j} reached the DRAM after only "
+                f"{order[:p].count('W')} of the {w_before[j]} writes sent before "
+                f"it -- it returns stale data")
+            j += 1
+    last_read = [a for a in drv.answered if not a[1] and a[4] == len(plan) - 1]
+    assert last_read and last_read[0][5] == vals[-1], \
+        "the final read did not return the final write's data"
+    dut._log.info(f"plan {''.join(plan)} -> column order {order}; every read "
+                  f"returned the latest write")
+
+
+@cocotb.test()
+async def test_every_request_answered(dut):
+    """OPEN-17: under mixed traffic, every request gets exactly one response.
+
+    Rev 1.4 parked a write ack in a one-deep register when it collided with
+    returning read data; the next collision overwrote it, or the next write's
+    ack was simply never presented. rsp_ready was held high throughout, and
+    production geometry still got 199 of 213 write acks. Each loss kept a
+    credit. A hot set of eight blocks also queues same-block writes behind
+    reads, so OPEN-15 is exercised from random traffic too.
+    """
+    drv, mon, model, rdret = await setup(dut)
+    rdret.from_model = True
+    drv.strict = True
+    viol, st = [], _new_stats()
+    cocotb.start_soon(_watch(dut, viol, st))
+    rng = random.Random(7)
+
+    n = 400
+    for _ in range(n):
+        blk = rng.randrange(0, 8) if rng.random() < 0.3 \
+            else rng.randrange(0, N_BANK * N_COL_DATA)
+        await drv.send(is_write=rng.random() < 0.5, blk=blk, data=rng.getrandbits(256))
+    await _wait_answered(dut, drv, n)
+    _assert_all_answered(dut, drv, model, viol, n)
+    n_w = sum(1 for a in drv.answered if a[1])
+    assert st["wkq_max"] > 0, "no write ack ever waited -- the test proves nothing"
+    dut._log.info(f"{n} requests ({n_w} writes) -> {n} responses, all credits "
+                  f"back; ack queue peaked at {st['wkq_max']}, longest ack wait "
+                  f"{st['age_max']} read beats")
+
+
+@cocotb.test()
+async def test_rsp_stall_holds_reads(dut):
+    """OPEN-16: a long rsp_ready stall delays responses, never loses them.
+
+    Rev 1.4 presented completions without looking at cmpl_ready, so everything
+    produced while the one-deep skid buffer was full was dropped: a 300-cycle
+    stall over a burst of reads kept 17 of 64 responses at production geometry.
+
+    The fix is that back-pressure reaches the DRAM bus (docs/03 H4): a read
+    issues only with a reservation in the completion queue, so during a stall
+    at most RD_FIFO_DEPTH reads issue, and their data waits in the queue.
+    """
+    drv, mon, model, rdret = await setup(dut)
+    rdret.from_model = True
+    drv.strict = True
+    viol, st = [], _new_stats()
+    cocotb.start_soon(_watch(dut, viol, st))
+    rng = random.Random(16)
+    depth = _rd_fifo_depth(dut)
+
+    vals = {}
+    for i in range(TQ_DEPTH):
+        vals[i] = rng.getrandbits(256)
+        await drv.send(is_write=True, blk=i, data=vals[i])
+    await _wait_answered(dut, drv, TQ_DEPTH)
+
+    stall = {"on": True}
+    drv.ready_fn = lambda: not stall["on"]
+    n_rd0 = model.n_rd
+    for i in range(TQ_DEPTH):
+        await drv.send(is_write=False, blk=i)
+    await ClockCycles(dut.clk, 1500)
+    during = model.n_rd - n_rd0
+    held = TQ_DEPTH - (len(drv.answered) - TQ_DEPTH)
+    stall["on"] = False
+
+    await _wait_answered(dut, drv, 2 * TQ_DEPTH)
+    _assert_all_answered(dut, drv, model, viol, 2 * TQ_DEPTH)
+    for (tag, is_w, blk, wdata, seq, data) in drv.answered:
+        if not is_w:
+            assert data == vals[blk], f"block {blk} read back {data:#x} after the stall"
+
+    assert held == TQ_DEPTH, f"{TQ_DEPTH - held} responses delivered during a full stall"
+    assert st["rdq_max"] > 0, "no read ever waited in the completion queue"
+    # One more than the depth: the skid buffer in hbm4_nhi_target takes the
+    # first completion before the stall can be seen.
+    assert during <= depth + 1, (
+        f"{during} reads issued while the host accepted nothing -- back-pressure "
+        f"did not reach the DRAM bus (limit {depth} + 1)")
+    if TQ_DEPTH > depth:
+        assert st["room_low"] > 0, "the read reservation never ran out, so the " \
+            "gate that stops the DRAM bus was not exercised"
+    dut._log.info(f"stall held all {TQ_DEPTH} reads; {during} issued during it "
+                  f"(RD_FIFO_DEPTH {depth}); queue peaked at {st['rdq_max']}; "
+                  f"reads gated for {st['room_low']} cycles")
+
+
+@cocotb.test()
+async def test_rsp_backpressure_random(dut):
+    """OPEN-16 under random traffic and a random rsp_ready, with long stalls.
+
+    Toggling rsp_ready on most cycles exercises every arbitration case in the
+    completion queue -- a read arriving with the channel busy, an ack waiting
+    behind reads, both arriving at once -- and the long stalls fill it. Read
+    data comes from the device model with a correct link-ECC code, so a beat
+    stored and replayed wrongly shows up as a scoreboard failure.
+    """
+    drv, mon, model, rdret = await setup(dut)
+    rdret.from_model = True
+    drv.strict = True
+    viol, st = [], _new_stats()
+    cocotb.start_soon(_watch(dut, viol, st))
+    rng = random.Random(1616)
+    rr = random.Random(61)
+    state = {"stall": 0, "stalls": 0}
+
+    def ready():
+        if state["stall"] > 0:
+            state["stall"] -= 1
+            return False
+        if rr.random() < 0.01:
+            state["stall"] = rr.randrange(50, 400)
+            state["stalls"] += 1
+            return False
+        return rr.random() < 0.6
+
+    drv.ready_fn = ready
+    n = 300
+    for _ in range(n):
+        blk = rng.randrange(0, 8) if rng.random() < 0.3 \
+            else rng.randrange(0, N_BANK * N_COL_DATA)
+        await drv.send(is_write=rng.random() < 0.4, blk=blk, data=rng.getrandbits(256))
+    drv.ready_fn = None
+    await _wait_answered(dut, drv, n)
+    _assert_all_answered(dut, drv, model, viol, n)
+    assert state["stalls"] > 0 and st["rdq_max"] > 0 and st["wkq_max"] > 0, (
+        f"back-pressure was not exercised: {state['stalls']} stalls, read queue "
+        f"peak {st['rdq_max']}, ack queue peak {st['wkq_max']}")
+    dut._log.info(f"{n} requests through {state['stalls']} long stalls and a "
+                  f"60% rsp_ready: all answered; read queue peak {st['rdq_max']}, "
+                  f"ack queue peak {st['wkq_max']}, reads gated {st['room_low']} "
+                  f"cycles, longest ack wait {st['age_max']}")

@@ -1,6 +1,6 @@
 # Simulation environment
 
-**Rev 1.4** · cocotb 2.0.1 + Verilator 5.050 · [verification plan](../docs/06-verification-plan.md)
+**Rev 1.5** · cocotb 2.0.1 + Verilator 5.050 · [verification plan](../docs/06-verification-plan.md)
 
 Runs one pseudo-channel slice, one stack, and the system top at reduced geometry (`-DFV_SMALL`)
 — the same configuration the formal proofs use —
@@ -21,9 +21,9 @@ PATH=../.venv/bin:$PATH MODULE=test_debug make    # command-trace debug
 |---|---|
 | `tb_pc_slice.sv`, `tb_stack_top.sv`, `tb_sys_top.sv` | type adapters only — flatten packed structs and enums for VPI |
 | `hbm4_dram_model.py` | DRAM model + **independent** JEDEC timing checker |
-| `testbench.py` | slice environment: NHI driver (credits), DFI monitor, read-return path |
+| `testbench.py` | slice environment: NHI driver (credits, handshake-accurate collection, optional `rsp_ready` pattern, strict response checking), DFI monitor, read-return path (optionally returning the DRAM model's data with a correct link-ECC code) |
 | `sys_testbench.py` | stack and system environment |
-| `test_slice.py` | slice tests (12) |
+| `test_slice.py` | slice tests (16) |
 | `test_boot.py`, `test_system.py` | stack boot (6) and system boot and control (5) |
 | `test_debug.py` | command-trace debug aid, not a test |
 
@@ -81,14 +81,39 @@ Each toplevel and geometry gets its own build directory. Sharing one means the s
 reuses the first's compiled model and fails with "cannot find root handle" — or worse, silently
 simulates the wrong top.
 
-## Results (Rev 1.4)
+## Results (Rev 1.5)
 
 | Suite | Geometry | Result |
 |---|---|---|
-| `test_slice.py` | production | **12/12** — incl. 98.8% column-bus utilisation, and colliding-tag writes byte-exact |
-| `test_slice.py` | reduced | 11 pass, efficiency skipped |
+| `test_slice.py` | production | **16/16** — incl. 98.8% column-bus utilisation, colliding-tag writes byte-exact, every request answered under `rsp_ready` back-pressure |
+| `test_slice.py` | reduced | 15 pass, efficiency skipped |
 | `test_boot.py` (stack) | reduced | **6/6** — MRS + PHY + PREA all reach the device |
 | `test_system.py` (system) | reduced: 2 stacks, 8 slices | **5/5** — parallel boot, failure propagation, freeze edge |
+
+**New in Rev 1.5**, each failing on Rev 1.4 RTL at both geometries:
+
+| Test | Bug | On Rev 1.4 (production geometry) |
+|---|---|---|
+| `test_raw_two_queued_writes` | OPEN-15 | a write issues with no hazard entry; column order W, R, W |
+| `test_every_request_answered` | OPEN-17 | 12 of 400 requests never answered |
+| `test_rsp_stall_holds_reads` | OPEN-16 | 63 of 128 never answered |
+| `test_rsp_backpressure_random` | OPEN-16 | 63 of 300 never answered |
+
+They run in strict mode (`drv.strict`: every response must answer exactly one outstanding
+request, of the right kind), with read data from the DRAM model (`rdret.from_model`), a G1/G2
+scoreboard plus a final DRAM-contents check (`_assert_all_answered`), and a per-cycle watcher
+(`_watch`). The watcher checks the slice-level contracts no proof covers: an issuing write hits
+its own hazard entry, and the completion queue never overflows. On the fixed RTL the stall test
+lets 33 reads issue during a 1500-cycle stall, against a limit of `RD_FIFO_DEPTH` + 1, and the
+random test reaches a read-queue depth of 28, an ack-queue depth of 54, and the 16-beat
+ack-wait bound.
+
+**Two testbench changes alter what older tests measure:**
+- `NhiDriver.collect` records a response on the handshake (`rsp_valid && rsp_ready`, sampled
+  on the falling edge after driving `rsp_ready`), not on every cycle `rsp_valid` is high.
+- The DFI monitor's column-address width now comes from `N_COL_RAW`. At production geometry it
+  was one bit short, so the reference model folded columns 16–31 onto 0–15. No earlier test read
+  data back, so no earlier result changes.
 
 `test_write_data_tag_independence` (new in Rev 1.4) writes with one tag reused across
 outstanding writes, and with tags 64 apart, holding the boot gate closed while sending so that
@@ -101,12 +126,9 @@ another write's data at reduced geometry, and 19 of 36 at production geometry.
   system level**, and the 256-slice production system has never been simulated.
 - Out-of-range requests get no response and leak a credit (formal/ASSUMPTIONS.md OPEN-13).
   No test covers them yet.
-- **Every test holds `rsp_ready` high**, and `NhiDriver.collect` records each cycle that
-  `rsp_valid` is high rather than each handshake. So back-pressure is untested, and it loses
-  responses (OPEN-16).
-- No test checks that every request in mixed traffic is answered. Under mixed traffic at
-  production geometry some write acks are lost (OPEN-17).
-- `test_raw_hazard` sends one write per block. A second queued write to the same block is
-  unprotected (OPEN-15).
+- The read-reservation gate cannot run out at reduced geometry, because 4 credits never fill a
+  32-slot read queue. It is exercised at production geometry only.
+- The embedded `` `ifdef FORMAL `` assertions in the RTL are not compiled into simulation (no
+  `--assert`). The slice-level ones are re-checked from outside by `_watch`.
 - No signed timing or power — see [syn/README.md](../syn/README.md).
 - All `(P)` timing values are placeholders pending the device datasheet.

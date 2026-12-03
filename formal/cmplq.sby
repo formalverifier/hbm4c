@@ -1,0 +1,26 @@
+# Completion queue: conservation, integrity, order, capacity, ack fairness.
+#
+# Proved, not bounded: the stamped-payload invariants in fv_cmpl_queue make the
+# queue contents fully determined by the shadow counters, so k-induction closes
+# without exporting anything beyond the packed debug mirrors.  Depth 16 covers
+# filling and draining both queues (3 + 4 entries) with room for back-pressure.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 16
+cover: mode cover
+cover: depth 20
+multiclock off
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal cmplq.v
+prep -top fv_cmpl_queue
+
+[files]
+build/cmplq.v

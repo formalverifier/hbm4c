@@ -1,6 +1,6 @@
 # 02 — Architecture and Micro-Architecture
 
-**HBM4 Memory Controller · Rev 1.4**
+**HBM4 Memory Controller · Rev 1.5**
 
 > **Status (Rev 1.4).** This document describes the intended architecture. Five of its modules
 > are not instantiated in the RTL: `hbm4_csr` (the APB register block, with `AMAP_LOCK`),
@@ -311,12 +311,13 @@ state machine, and no `ready` on the request channel.
 3. **Do not stall `rsp_ready` for long.** Back-pressure here propagates all the way to the
    DRAM bus. Exceeding `RSP_STALL_MAX` raises an interrupt.
 
-> **Status (Rev 1.4):** write data travels with its request on `req_data`.
+> **Status (Rev 1.5):** write data travels with its request on `req_data`.
 > [03 §1](03-interface-spec.md) says exactly what the RTL implements. Write data is stored per
 > transaction (by pool entry), so tags need to be unique only among outstanding reads (rule H2).
-> **Rule 3 is stricter in the RTL than written:** back-pressure does not propagate. Any
-> `rsp_ready` stall that coincides with a completion loses it, so do not stall at all (OPEN-16 in
-> [formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md)).
+> **Rule 3 holds as written.** Completions wait in `hbm4_cmpl_queue` while `rsp_ready` is low.
+> A read issues only with a slot reserved in its `RD_FIFO_DEPTH`-deep read queue, so a stall
+> stops the DRAM bus and loses nothing. Until Rev 1.4 a stall lost any completion that
+> coincided with it (OPEN-16, closed).
 
 ![Timing 2 — out of order responses](waves/wave-02-nhi-out-of-order.svg)
 
@@ -608,13 +609,14 @@ The buffer also does two things that pay for the structure:
 - **Forwarding** — an exact hit with full byte coverage returns the buffered data directly.
   The read never touches DRAM at all.
 
-> **Status (Rev 1.4):** `hbm4_wbuf` tracks hazards only and holds no data. Write data lives in
+> **Status (Rev 1.5):** `hbm4_wbuf` tracks hazards only and holds no data. Write data lives in
 > `hbm4_wdata_ram`, one 32 B entry per transaction-pool entry. Forwarding is not implemented:
 > a read that hits a pending write is held back (`raw_block`) until the write drains.
-> **Coalescing breaks that protection for a second write to the same block.** The second write
-> merges into the first one's entry, and the first write's issue clears it, so a read can then
-> overtake the second write and return the first write's data (OPEN-15, confirmed in
-> simulation). Both writes still issue to the DRAM.
+> **Coalescing merges hazard entries, not DRAM writes.** Both writes still issue to the DRAM,
+> and every write is a full block, so it does not keep anything off a read-modify-write path.
+> Each entry counts its pending writes and is freed only when the last one issues (P-WB-5).
+> Until Rev 1.4 the first write's issue freed it, and a read could overtake the second write
+> (OPEN-15, closed).
 
 ### 8.6 The two arbiters
 

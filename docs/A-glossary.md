@@ -1,6 +1,6 @@
 # A — Glossary
 
-**HBM4 Memory Controller · Rev 1.4**
+**HBM4 Memory Controller · Rev 1.5**
 
 Every acronym and term used in this documentation set. Written for someone new to DRAM
 controllers; nothing here assumes you have seen the rest of the docs.
@@ -119,6 +119,12 @@ credit-metered, out-of-order, 32 B granularity. Defined in
 and column buses are independent.
 
 **Column arbiter** — Picks one RD or WR per cycle. The tightest timing path in the design.
+
+**Completion queue** — `hbm4_cmpl_queue` (Rev 1.5), between the controller core and the NHI
+response channel. Write acks wait in a `TQ_DEPTH`-deep tag FIFO. Read data waits in an
+`RD_FIFO_DEPTH`-deep read queue, and a read may issue only while it can reserve a slot there.
+That reservation is how `rsp_ready` back-pressure stops the DRAM bus instead of losing
+responses.
 
 **`div30`** — The constant divide-by-30 that splits `rem20` into row and column when inline
 ECC reserves 2 of 32 columns. Lives in the controller, never in the fabric slicer.

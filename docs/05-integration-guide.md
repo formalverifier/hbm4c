@@ -1,6 +1,6 @@
 # 05 — Integration Guide
 
-**HBM4 Memory Controller · Rev 1.4**
+**HBM4 Memory Controller · Rev 1.5**
 
 For the SoC integrator. What to instantiate, what to connect, what to constrain, and the
 things that will bite you if you skip them.
@@ -67,7 +67,7 @@ hbm4_addr_slice #(.N_STACK(4)) u_slice (
 | `TQ_DEPTH` | 64 | must cover `tRC` of issue; also the NHI initial credit |
 | `WBUF_DEPTH` | 128 | 64 / 128 / 256 |
 | `ECC_CACHE_ENTRIES` | 32 | = number of banks; do not change |
-| `RD_FIFO_DEPTH` | 32 | must exceed max PHY read round trip |
+| `RD_FIFO_DEPTH` | 32 | must exceed max PHY read round trip. Since Rev 1.5 it also sizes the read-response queue (one 32 B entry per slot, per pseudo-channel), and caps reads in flight plus reads waiting for the host. Too small now costs read bandwidth rather than misrouting data |
 | `WD_SKEW` | 8 | write-data lag tolerance |
 | `PG_GROUP` | 8 | power-gating granularity |
 | `ROW_BITS`, `SID_BITS` | 15, 0 | must sum to 15 |
@@ -241,7 +241,7 @@ independently.
 **Elaboration**
 - [ ] `N_STACK`, `N_BG`, `N_BA` match the device
 - [ ] `ROW_BITS + SID_BITS = 15` for your stack height
-- [ ] `RD_FIFO_DEPTH` exceeds your PHY's worst-case read round trip
+- [ ] `RD_FIFO_DEPTH` exceeds your PHY's worst-case read round trip (it is also the read-response queue depth, so it is an area knob: [syn/README.md](../syn/README.md))
 - [ ] `SYSECC_EN` decided (affects usable capacity: 240 GB vs 256 GB)
 
 **Connectivity**
