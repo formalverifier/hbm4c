@@ -381,6 +381,64 @@ mutate "bankstate: row and column buses chained, so one is dropped" \
   "        if (row_iss.valid) begin" \
   "        if (row_iss.valid && !col_iss.valid) begin" bankst
 
+# --- direction FSM (Rev 1.8, OPEN-14) --------------------------------------
+# No proof read this module before Rev 1.8.  Each mutation breaks one of the
+# FSM's obligations: drain on a RAW hazard (else livelock), turn only when the
+# timing engine says the bus has turned, and end every write burst.
+DF=../rtl/core/hbm4_dir_fsm.sv
+mutate "dirfsm: a RAW hazard does not force a drain (blocked read livelocks)" $DF \
+  "              || raw_hazard" \
+  "              || 1'b0" dirfsm
+
+mutate "dirfsm: the turn to write completes without the timing engine" $DF \
+  "S_TO_WR: if (|wr_ok)" \
+  "S_TO_WR: if (1'b1)" dirfsm
+
+mutate "dirfsm: the turn to read completes without the timing engine" $DF \
+  "S_TO_RD: if (|rd_ok) st <= S_READ;" \
+  "S_TO_RD: if (1'b1) st <= S_READ;" dirfsm
+
+mutate "dirfsm: the burst credit never ends a drain" $DF \
+  "               || (burst_cnt >= wr_burst_credit)" \
+  "               || 1'b0" dirfsm
+
+mutate "dirfsm: a write burst with nothing to write does not end" $DF \
+  "               || !wr_pending" \
+  "               || 1'b0" dirfsm
+
+# --- supervisor (Rev 1.8, OPEN-14) -----------------------------------------
+# The controller must never report ready while a stack is untrained.
+SV=../rtl/global/hbm4_supervisor.sv
+mutate "supervisor: ready when ANY stack is done" $SV \
+  "else if (&stack_boot_done)  bst <= B_READY;" \
+  "else if (|stack_boot_done)  bst <= B_READY;" supervisor
+
+mutate "supervisor: a training error is ignored" $SV \
+  "B_TRAIN: if (|stack_boot_error)      bst <= B_FAILED;" \
+  "B_TRAIN: if (1'b0)      bst <= B_FAILED;" supervisor
+
+mutate "supervisor: stacks keep training after the outcome" $SV \
+  "assign stack_boot_start = {N_STACK{bst == B_TRAIN}};" \
+  "assign stack_boot_start = {N_STACK{bst != B_IDLE}};" supervisor
+
+mutate "supervisor: the interrupt mask is ignored" $SV \
+  "assign irq = |(irq_status & ~irq_mask);" \
+  "assign irq = |irq_status;" supervisor
+
+# --- boot-script ROM (Rev 1.8, OPEN-14) ------------------------------------
+SR=../rtl/global/hbm4_seq_rom.sv
+mutate "seqrom: an MRS before PRECHARGE ALL" $SR \
+  "      9'd4 : data = I(OP_WAIT,    D(T_INIT3));" \
+  "      9'd4 : data = I(OP_MRS,     MR(8'd0, 16'h0008));" seqrom
+
+mutate "seqrom: a shortened wait can reach zero" $SR \
+  "return (r == 24'd0) ? 24'd1 : r;" \
+  "return r;" seqrom
+
+mutate "seqrom: the script ends early, with steps after the END" $SR \
+  "      9'd16: data = I(OP_PHY,     PHY_ZQCAL);" \
+  "      9'd16: data = I(OP_END,     24'd0);" seqrom
+
 # --- NHI target ------------------------------------------------------------
 mutate "nhi: credit returned on arrival, not on the response leaving" \
   ../rtl/fe/hbm4_nhi_target.sv \

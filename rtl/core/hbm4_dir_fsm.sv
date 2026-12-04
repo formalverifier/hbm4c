@@ -91,9 +91,48 @@ module hbm4_dir_fsm
   assign turning = (st == S_TO_WR) || (st == S_TO_RD);
 
 `ifdef FORMAL
-  // Bounded liveness: a write drain cannot run forever, so reads always resume.
+  // Checked by fv_dir_fsm (Rev 1.8) and, since then, in every simulation.  Until
+  // Rev 1.8 no proof compiled this block (OPEN-14).
+  //
+  // The previous cycle, for the transition properties.  Plain registers, not
+  // $past, so the same block runs under Verilator --assert.
+  st_e         f_st_q;
+  logic        f_wr_ok_q, f_rd_ok_q, f_haz_q, f_idle_q, f_preempt_q, f_q_valid;
+  always_ff @(posedge clk) begin
+    f_q_valid   <= rst_n;
+    f_st_q      <= st;
+    f_wr_ok_q   <= |wr_ok;
+    f_rd_ok_q   <= |rd_ok;
+    f_haz_q     <= (st == S_READ) && raw_hazard;
+    f_idle_q    <= (st == S_WRITE) && !wr_pending;
+    f_preempt_q <= (st == S_WRITE) && wr_preempt_en && urgent_rd;
+  end
+
   always_ff @(posedge clk)
-    if (rst_n) a_burst_bounded: assert (burst_cnt <= wr_burst_credit + 16'd1);
+    if (rst_n) begin
+      // Bounded liveness: a write drain cannot run forever, so reads always
+      // resume.  Compared at 17 bits: until Rev 1.8 the bound was
+      // wr_burst_credit + 16'd1, which wraps to 0 at a credit of 16'hFFFF and
+      // made this "burst_cnt <= 0" -- found by fv_dir_fsm the first time any
+      // proof compiled it.  The design was right; the property was not.
+      a_burst_bounded: assert ({1'b0, burst_cnt} <= ({1'b0, wr_burst_credit} + 17'd1));
+
+      if (f_q_valid) begin
+        // P-DIR-2, the FSM's half: the direction becomes WRITE only after the
+        // timing engine reported a write legal somewhere, and READ again only
+        // through the read-side turn.
+        if ((st == S_WRITE) && (f_st_q != S_WRITE))
+          a_enter_write_after_turn: assert ((f_st_q == S_TO_WR) && f_wr_ok_q);
+        if ((st == S_READ) && (f_st_q != S_READ))
+          a_enter_read_after_turn: assert ((f_st_q == S_TO_RD) && f_rd_ok_q);
+        // A read blocked by a RAW hazard always starts a write drain.  Without
+        // it the arbiter re-grants the blocked read forever (hbm4_pc_slice).
+        if (f_haz_q)     a_hazard_drains   : assert (st == S_TO_WR);
+        // A write burst with nothing left to write, or pre-empted, ends.
+        if (f_idle_q)    a_idle_write_ends : assert (st == S_TO_RD);
+        if (f_preempt_q) a_preempt_ends    : assert (st == S_TO_RD);
+      end
+    end
 `endif
 
 endmodule

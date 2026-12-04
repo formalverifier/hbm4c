@@ -1,6 +1,6 @@
 # 04 — Programming Guide
 
-**HBM4 Memory Controller · Rev 1.7**
+**HBM4 Memory Controller · Rev 1.8**
 
 For the firmware or driver engineer. Covers the register map, the boot sequence, runtime
 tuning, and error handling.

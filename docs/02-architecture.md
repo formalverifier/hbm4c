@@ -1,6 +1,6 @@
 # 02 — Architecture and Micro-Architecture
 
-**HBM4 Memory Controller · Rev 1.7**
+**HBM4 Memory Controller · Rev 1.8**
 
 > **Status (Rev 1.4).** This document describes the intended architecture. Five of its modules
 > are not instantiated in the RTL: `hbm4_csr` (the APB register block, with `AMAP_LOCK`),

@@ -1,6 +1,6 @@
 # Simulation environment
 
-**Rev 1.7** · cocotb 2.0.1 + Verilator 5.050 · [verification plan](../docs/06-verification-plan.md)
+**Rev 1.8** · cocotb 2.0.1 + Verilator 5.050 · [verification plan](../docs/06-verification-plan.md)
 
 Runs one pseudo-channel slice, one stack, and the system top at reduced geometry (`-DFV_SMALL`)
 — the same configuration the formal proofs use —
@@ -66,7 +66,19 @@ PATH=../.venv/bin:$PATH GEOM=full make GEOM=full               # slice, producti
 PATH=../.venv/bin:$PATH TOPLEVEL=tb_stack_top MODULE=test_boot make   # boot sequence
 PATH=../.venv/bin:$PATH TOPLEVEL=tb_sys_top MODULE=test_system make   # system, reduced geometry
 PATH=../.venv/bin:$PATH make SYSECC=0 GEOM=full                    # any of the above, inline ECC off
+PATH=../.venv/bin:$PATH make TRACE=1                               # any of the above, with dump.vcd
 ```
+
+**The RTL's own assertions run in every simulation** (Rev 1.8: `--assert -DFORMAL`), at every
+level. A failing one stops the run, and the test reports FAIL. That includes the slice contracts
+(`a_pool_has_room`, `a_wr_issue_hits`, `a_cq_no_overflow`) and the direction FSM's properties.
+Until Rev 1.8 only the block proofs compiled them, so the ones in unproved modules were checked
+by nothing.
+
+**Waveforms are opt-in** (`TRACE=1`). With tracing compiled in, Verilator 5.050 deadlocks on
+`$stop`: the exit callbacks hold a mutex that closing the VCD file needs. A failing assertion
+then printed FAIL and hung the run for good. Leave tracing off in regression; turn it on to
+debug a failure you already have.
 
 Every run starts with the strict lint gate (`make lint`: design and testbench at `-Wall`,
 warnings fatal) and stops if it fails. **Check that a run reports its tests.** In Rev 1.3 the
@@ -82,7 +94,7 @@ Each toplevel and geometry gets its own build directory. Sharing one means the s
 reuses the first's compiled model and fails with "cannot find root handle" — or worse, silently
 simulates the wrong top.
 
-## Results (Rev 1.7)
+## Results (Rev 1.8)
 
 | Suite | Geometry | Result |
 |---|---|---|

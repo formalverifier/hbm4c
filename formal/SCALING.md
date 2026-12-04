@@ -1,6 +1,7 @@
 # Formal Scaling Argument
 
-**Rev 1.7** · reviewed at each signoff (verification plan criterion S5). Rev 1.7 added §5d.
+**Rev 1.8** · reviewed at each signoff (verification plan criterion S5). Rev 1.8 updated the
+coverage table. Rev 1.7 added §5d.
 Rev 1.6 updated counts. Rev 1.5 added §5c and
 updated the counts and the coverage table. Rev 1.4 added §5b.
 
@@ -119,7 +120,7 @@ addresses**. For those blocks the scaling argument below is not load-bearing at 
 is no gap to bridge.
 
 `FV_SMALL` is retained because it runs in seconds rather than minutes, which is what makes
-`mutate.sh` viable as a per-push gate — 100 mutations across 22 blocks is only tractable at
+`mutate.sh` viable as a per-push gate — 112 mutations across 25 blocks is only tractable at
 reduced scale. (The full-scale timing and address-map proofs still close: re-run with
 `FV_DEFINES=` for Rev 1.4, both pass unbounded at production geometry in under four minutes.)
 
@@ -172,7 +173,7 @@ bounded-checked at 32, with a human argument bridging the two.*
 | RAA overshoot bound | ASSUMPTIONS.md OPEN-5 (system-level) |
 | ECC symbol correction (SEC-DED only) | ASSUMPTIONS.md OPEN-7 |
 | Pool / read-FIFO order proved bounded, not unbounded | ASSUMPTIONS.md OPEN-4, OPEN-6 |
-| Integration: PC slice, stack | **simulated** (Rev 1.6): 17/17 slice at production geometry, 6/6 stack boot at reduced geometry. No proof covers either (ASSUMPTIONS.md OPEN-14) |
+| Integration: PC slice, stack | **simulated** (Rev 1.8): 17/17 slice at production geometry, 6/6 stack boot at reduced geometry, embedded assertions live in both. The slice is also checked by a bounded proof, `fv_pc_slice`; the stack by none (ASSUMPTIONS.md OPEN-14) |
 | Integration: **system top** | simulated at **reduced geometry only** (2 stacks, 8 slices), boot and control, 5/5. The 256-slice system lints clean but has **never been simulated** |
 | Multi-pseudo-channel and multi-stack interaction | simulation only, by design. Multi-stack boot and control are covered; multi-stack **data traffic** is still unwritten |
 | Out-of-range request completion | closed in Rev 1.6 (OPEN-13): answered with `rsp_err = 3`; queue path proved, slice wiring simulated |

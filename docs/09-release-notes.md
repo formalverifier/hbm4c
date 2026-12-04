@@ -25,13 +25,69 @@ hash, and the formal property set are coupled by design.
 
 ---
 
-## Rev 1.7 — current
+## Rev 1.8 — current
+
+**Status: OPEN-14 is closed. The RTL's own assertions now run in every simulation, and four
+more modules have proofs: the direction FSM, the supervisor, the boot-script ROM, and (bounded)
+the assembled pseudo-channel slice. The first proof of the direction FSM found a fifth wrapping
+property, and running assertions in simulation found a Verilator hang. Both are fixed. Only the
+two integration tops (`hbm4_stack_top`, `hbm4_sys_top`) have no proof; they are checked in
+simulation.**
+
+### The RTL's assertions were checked by nothing
+
+Assertions sat in the `` `ifdef FORMAL `` blocks of modules no proof compiled, and the simulation
+build did not compile them either. That covered the slice's three cross-module contracts
+(`a_pool_has_room`, `a_wr_issue_hits`, `a_cq_no_overflow`) and the direction FSM's
+`a_burst_bounded`. They read as verified and were not. **Every simulation now compiles them**
+(`--assert -DFORMAL`), so a violated contract fails the test that violates it. To show the
+checks are live, `a_cq_no_overflow` was inverted in a scratch copy: the first test failed, and
+the run exited in under 10 s.
+
+**Doing that found a hang.** With waveform tracing compiled in, Verilator 5.050 deadlocks on
+`$stop`: its exit callbacks run under a mutex, and closing the VCD file takes the same mutex.
+The test reported FAIL, and then the process never exited. No simulation had reached `$stop`
+before, so it had never been seen. Waveforms are now opt-in (`make TRACE=1`).
+
+### New proofs
+
+* **`dirfsm`** (`fv_dir_fsm`, unbounded): bounded write drains, the bus direction changes only
+  after the timing engine reports the turn complete (P-DIR-2's FSM half), a RAW hazard always
+  forces a drain, and idle or pre-empted bursts end. P-DIR-1 follows by composition with the
+  column arbiter and timing-engine proofs. **Its first run found `a_burst_bounded` wrong:**
+  `wr_burst_credit + 16'd1` wraps to 0 at a credit of `16'hFFFF`, making the check "burst count
+  ≤ 0". The design was right; the property was not. It is now compared at 17 bits. This is the
+  fifth wrapping property in this project. Assumption A12 (static policy configuration) is new.
+* **`supervisor`** (`fv_supervisor`, unbounded): ready only after every stack trained without
+  error, an error always wins, both outcomes are final, all stacks start together, and the
+  interrupt vector and snapshot edge are exact.
+* **`seqrom`** (`fv_seq_rom`): the shipped boot script is well formed and in power-up order
+  over every pair of instructions. Depth 1 is complete, because the design has no state but the
+  ROM.
+* **`slice`** (`fv_pc_slice`, `make slice`): the assembled pseudo-channel slice, with traffic,
+  timing configuration, PHY returns and back-pressure all free. Every embedded assertion of
+  every block is checked in context. **Bounded:** BMC to depth 10 passes: every behaviour of the first 10 cycles from reset, with no assertion violated. Step 9 alone takes ~21 minutes, so deeper bounds are impractical with this flow (a depth-20 run was stopped in step 10 after 30 minutes). The covers show what 10 cycles reach: a read issued, a write issued and an access fault answered by cycle 6, read data delivered by cycle 8, a write acked and a second write issued by cycle 9. That reaches each contract's first use and no more. A full read queue or a long back-pressure stall is beyond the bound, and is covered by simulation.
+* **Mutations: 112**, all caught. The 12 new ones cover the direction FSM (5), the supervisor
+  (4) and the boot ROM (3).
+
+### Totals
+
+* Slice: 17/17 at production geometry; at reduced geometry 16 pass and the efficiency test is
+  skipped.
+* Inline ECC off: 16 pass with 1 skipped at production geometry, 15 with 2 at reduced.
+* Stack boot 6/6, system 5/5.
+* Proof tasks: 54/54.
+* The default netlist is unchanged.
+
+---
+
+## Rev 1.7
 
 **Status: the `SYSECC_EN = 0` configuration (inline system ECC off) is fixed, and is now
 built and verified. Its address decode was a cycle out of step (OPEN-18), and building it for
 the first time found two more defects. All three are fixed. With this release every RTL defect
-the Rev 1.4 review found is closed. Still open: OPEN-14 (no proof covers the slice), and from
-the same review, `make -C syn` counting loops in a stale log.**
+the Rev 1.4 review found is closed. Still open: OPEN-14 (no proof covers the slice; closed in
+Rev 1.8), and from the same review, `make -C syn` counting loops in a stale log.**
 
 ### The decode was a cycle out of step
 

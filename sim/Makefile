@@ -44,7 +44,25 @@ ifeq ($(SYSECC),0)
 endif
 SIM_BUILD := sim_build_$(TOPLEVEL)_$(GEOM)$(ECC_SFX)
 
-EXTRA_ARGS += --trace --trace-structs $(GEOM_DEF) -Wno-fatal
+# The assertions embedded in the RTL (`ifdef FORMAL blocks) are compiled into
+# every simulation and stop it on failure.  Until Rev 1.8 they were compiled
+# only by the block proofs, so the ones in modules no proof covers --
+# a_pool_has_room, a_wr_issue_hits and a_cq_no_overflow in hbm4_pc_slice,
+# a_burst_bounded in hbm4_dir_fsm -- were checked by nothing (OPEN-14).
+ASSERT_DEF := --assert -DFORMAL
+
+# Waveforms are opt-in: make TRACE=1 writes dump.vcd.  They were always on
+# until Rev 1.8, and with tracing compiled in, Verilator 5.050 deadlocks on
+# $stop: the exit callbacks run under a mutex, and closing the VCD tries to
+# take it again.  A failing assertion then printed FAIL and hung the run for
+# good.  No simulation had ever reached $stop before the assertions above were
+# compiled in, so the hang had never been seen.
+TRACE ?= 0
+ifeq ($(TRACE),1)
+  EXTRA_ARGS += --trace --trace-structs
+endif
+
+EXTRA_ARGS += $(GEOM_DEF) $(ASSERT_DEF) -Wno-fatal
 
 # Strict lint gate, run before simulating.
 #
@@ -59,7 +77,7 @@ EXTRA_ARGS += --trace --trace-structs $(GEOM_DEF) -Wno-fatal
 # So lint the design and the testbench SEPARATELY, at -Wall, with warnings fatal.
 .PHONY: lint
 lint:
-	verilator --lint-only -Wall -Wno-DECLFILENAME $(GEOM_DEF) \
+	verilator --lint-only -Wall -Wno-DECLFILENAME $(GEOM_DEF) $(ASSERT_DEF) \
 	  $(VERILOG_SOURCES) --top-module $(TOPLEVEL)
 
 # The gate has to be wired, not just written. `lint` is the first target in

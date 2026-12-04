@@ -1,7 +1,7 @@
 # Formal Assumption Audit
 
-**Rev 1.7** · reviewed at each signoff (verification plan criterion S4). Rev 1.7 closes
-OPEN-18. Rev 1.6 closes OPEN-13. Rev 1.5 closes
+**Rev 1.8** · reviewed at each signoff (verification plan criterion S4). Rev 1.8 closes
+OPEN-14 and adds A12. Rev 1.7 closes OPEN-18. Rev 1.6 closes OPEN-13. Rev 1.5 closes
 OPEN-15, OPEN-16 and OPEN-17, **retires A10** (the design that violated it is gone, and
 `fv_nhi_target` now proves its properties without it), and adds A11 and A-CQ-1 to A-CQ-4 for
 the two new proofs. Rev 1.4 added OPEN-13 to OPEN-18 and listed A8–A10 for the first time.
@@ -172,7 +172,8 @@ which is consistent with the assumption but checks nothing about a real host.
 if (cmpl_valid) assume (n_cmpl < n_accepted);
 ```
 
-**Status: checked in simulation, not proved.** No proof covers `hbm4_pc_slice` (OPEN-14).
+**Status: checked in simulation, not proved.** The slice is checked only by the bounded
+`fv_pc_slice` (Rev 1.8), which does not track per-request completions.
 Since Rev 1.5 the slice tests check it directly: in strict mode (`sim/testbench.py`) every
 response must answer exactly one outstanding request of the right kind, so an invented or
 duplicated completion fails the test. Since Rev 1.6 the slice completes every request it was
@@ -227,10 +228,25 @@ that an issuing write hits its own entry, which fails if the counts and the pool
 | A-CQ-3 | Read data returns only for issued reads | `hbm4_rd_ptr_fifo` pushes on the same `rd_issue` and masks `rd_valid` while empty |
 | A-CQ-4 | At most `TQ_DEPTH` completions are owed at once, access faults included (Rev 1.6) | Each owed completion is an NHI-outstanding request, and a faulted one holds its credit until answered: P-NHI-1 under A8 (host rule H1) |
 
-**Status: each holds by construction in the slice, not proved** (OPEN-14). A-CQ-1 and A-CQ-4
-are also asserted in the slice as `a_cq_no_overflow`, which no proof compiles. The simulation
+**Status: each holds by construction in the slice.** A-CQ-1 and A-CQ-4 are also asserted in
+the slice as `a_cq_no_overflow`. Since Rev 1.8 that is checked in every simulation and by the
+bounded slice check `fv_pc_slice` (OPEN-14). The simulation
 watcher checks the same condition every cycle through `cq_overflow`, which also reaches
 `err_rdfifo`.
+
+## A12 — The direction FSM's policy configuration is static
+
+**Where:** `fv_dir_fsm` (Rev 1.8), and `fv_pc_slice` for all configuration inputs
+
+```systemverilog
+assume (wr_burst_credit == $past(wr_burst_credit));   // and wr_hi, wr_lo, ...
+```
+
+The thresholds and the burst credit are configuration (`cfg_wr_*` ports), not traffic. If the
+credit were lowered mid-burst, the burst count could exceed the new limit. That is harmless,
+since the burst ends at once, but it is not what `a_burst_bounded` states. **Status: an
+integration rule, not discharged.** Change the policy registers only while the slice is idle.
+The simulations hold them constant, so the embedded assertion is checked under the same rule.
 
 ---
 
@@ -370,7 +386,41 @@ Pre-existing since the write buffer was wired in (Rev 1.2). **To close:** one ha
 write (`WBUF_DEPTH ≥ TQ_DEPTH` already guarantees room), or a per-entry count of merged writes
 cleared only when the last one drains. Add a `W, W, R` test.
 
-### OPEN-14 — Seven modules are covered by no proof, and their assertions by nothing
+### ~~OPEN-14~~ — CLOSED in Rev 1.8: seven modules were covered by no proof, and their assertions by nothing
+
+**Fix:**
+
+- **Every embedded assertion now runs in every simulation** (`--assert -DFORMAL` in
+  `sim/Makefile`), at every level: slice, stack and system, both geometries, both `SYSECC_EN`
+  settings. To show the checks are live, `a_cq_no_overflow` was inverted in a scratch copy: the
+  first test failed, and the run exited in under 10 s.
+- **That exposed a hang.** With waveform tracing compiled in, Verilator 5.050 deadlocks on
+  `$stop`: its exit callbacks run under a mutex, and closing the VCD file takes the same mutex.
+  No simulation had ever reached `$stop` before. Tracing is now opt-in (`make TRACE=1`).
+- **`hbm4_dir_fsm`**: proved by `fv_dir_fsm` (`dirfsm`), unbounded. Its embedded properties:
+  `a_burst_bounded`, the turn handshakes `a_enter_write_after_turn` and `a_enter_read_after_turn`
+  (P-DIR-2, the FSM's half), `a_hazard_drains`, `a_idle_write_ends` and `a_preempt_ends`.
+  P-DIR-1 follows by composition with `fv_col_arb` (`a_only_ready`) and the timing engine. The
+  first run found `a_burst_bounded` wrapping at a credit of `16'hFFFF` (see the wrapping note
+  at the end of this file).
+- **`hbm4_supervisor`**: proved by `fv_supervisor` (`supervisor`), unbounded. P-SUP-1 to P-SUP-6:
+  ready only after every stack trained without error, an error always wins, both outcomes are
+  final, all stacks start together, and the interrupt vector and the snapshot edge are exact.
+- **`hbm4_seq_rom`**: `fv_seq_rom` (`seqrom`). Every word is a real instruction, the script is
+  straight-line, no wait is ever zero, nothing follows END, and the power-up order holds over
+  every pair of instructions (CK start, reset, PRECHARGE ALL, MRS, training, lock). Depth 1 is
+  complete here: the design has no state but the ROM.
+- **`hbm4_pc_slice`** and, inside it, **`hbm4_dfi_adapter`**: `fv_pc_slice` (`make slice`) builds
+  the whole slice with traffic, timing configuration, PHY returns and back-pressure all free.
+  Every embedded assertion of every block is checked in context, including `a_pool_has_room`,
+  `a_wr_issue_hits` and `a_cq_no_overflow`. **Bounded:** BMC to depth 10 passes: every behaviour of the first 10 cycles from reset, with no assertion violated. Step 9 alone takes ~21 minutes, so deeper bounds are impractical with this flow (a depth-20 run was stopped in step 10 after 30 minutes). The covers show what 10 cycles reach: a read issued, a write issued and an access fault answered by cycle 6, read data delivered by cycle 8, a write acked and a second write issued by cycle 9. That reaches each contract's first use and no more. A full read queue or a long back-pressure stall is beyond the bound, and is covered by simulation.
+
+**What stays unproved:** `hbm4_stack_top` and `hbm4_sys_top`, the integration glue. They are
+checked by the stack-boot and system simulations, at reduced geometry, with every embedded
+assertion now live.
+
+The original text is kept below.
+
 
 No proof reads `hbm4_dir_fsm`, `hbm4_dfi_adapter`, `hbm4_seq_rom`, `hbm4_supervisor`,
 `hbm4_pc_slice`, `hbm4_stack_top` or `hbm4_sys_top`. Simulation covers all seven, at slice,
@@ -787,7 +837,7 @@ as such**.
 
 ## A recurring defect class: property arithmetic that silently wraps
 
-**Four times now** property arithmetic has wrapped:
+**Five times now** property arithmetic has wrapped:
 
 - `ROW_W'(N_ROW)` — `N_ROW` is `2^ROW_W`, so the cast truncated to 0 and `row < N_ROW`
   became `row < 0`.
@@ -802,8 +852,12 @@ as such**.
 - Rev 1.7, `fv_addr_slice_miter`: `COL_W'(N_COL_DATA)`. With `SYSECC_EN = 0`, `N_COL_DATA`
   is 2^`COL_W`, so the cast wraps to 0 and `col < N_COL_DATA` became `col < 0`. It was
   invisible for as long as nothing built that configuration. It is now compared at 32 bits.
+- Rev 1.8, `hbm4_dir_fsm`'s own `a_burst_bounded`: `wr_burst_credit + 16'd1` wraps to 0 at a credit
+  of `16'hFFFF`. It sat in the RTL, unchecked, until the first proof of the module (OPEN-14) found
+  it on its first run. The design was right; the property was not. It is now compared at 17 bits.
 
-All four failed loudly, which is the only reason they were caught. The third shows the
+All five failed loudly once something checked them, which is the only reason they were
+caught. The third shows the
 other hazard: **a proof at one configuration that closes is not evidence that the invariants are
 right.** A property whose constant
 wraps the *other* way would pass vacuously and never be noticed. **Widen before adding, and

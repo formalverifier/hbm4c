@@ -1,0 +1,28 @@
+# Boot-script ROM well-formedness and order (Rev 1.8, OPEN-14).
+#
+# BMC at depth 1, and that is complete, not bounded.  The design has no state
+# at all except the ROM table, which Yosys infers as a memory initialised to the
+# script: step 0 therefore checks every pair of free addresses against the real
+# contents.  `prove` mode cannot be used -- k-induction treats the memory's
+# contents as arbitrary state in its induction step, and fails on a "ROM" that
+# holds anything at all.
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 1
+cover: mode cover
+cover: depth 2
+multiclock off
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal seqrom.v
+prep -top fv_seq_rom
+
+[files]
+build/seqrom.v

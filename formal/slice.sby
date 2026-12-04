@@ -1,0 +1,28 @@
+# The assembled pseudo-channel slice (Rev 1.8, OPEN-14).  BOUNDED: BMC, plus
+# covers that show what the depth reaches.  See fv_pc_slice.sv.
+#
+# Depth 10 is what this flow can afford: steps 0-8 take ~4 minutes, step 9
+# alone ~21, so a full run is ~25 minutes.  A depth-20 run was stopped in
+# step 10, after 30 minutes.  All seven covers are reached by step 9 -- a read, a write and an
+# access fault by cycle 6, read data back by 8, a write ack and a second
+# write by 9 -- so the bound reaches every contract's first use, and no more.
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 10
+cover: mode cover
+cover: depth 10
+multiclock off
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal slice.v
+prep -top fv_pc_slice
+
+[files]
+build/slice.v

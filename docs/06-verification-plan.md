@@ -1,6 +1,6 @@
 # 06 — Verification Plan
 
-**HBM4 Memory Controller · Rev 1.7 · fully open-source toolchain**
+**HBM4 Memory Controller · Rev 1.8 · fully open-source toolchain**
 
 ---
 
@@ -186,9 +186,12 @@ property and still only be a sampling argument.
 | P-EC-1 | An ECC cache entry is never evicted with dirty fields unwritten |
 | P-EC-2 | Direct-mapped invariant: at most one ECC block in flight per bank |
 
-> **Status (Rev 1.4):** P-DIR-1 and P-DIR-2 are not implemented. No proof covers
-> `hbm4_dir_fsm`, so its embedded `a_burst_bounded` assertion is also unchecked (see
-> [formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md)). P-EC-* are proved on `hbm4_ecc_cache`,
+> **Status (Rev 1.8):** P-DIR-2's FSM half is proved by `fv_dir_fsm`: the bus direction changes
+> only after the timing engine reports the turn complete. P-DIR-1 follows by composition with
+> `fv_col_arb` and the timing engine. The same proof checks `a_burst_bounded`, which wrapped
+> until Rev 1.8. P-SEQ-1/2 have a companion: `fv_seq_rom` proves the shipped boot script itself
+> well formed and in power-up order. `fv_supervisor` proves the global boot outcome (P-SUP-*).
+> See [formal/ASSUMPTIONS.md](../formal/ASSUMPTIONS.md). P-EC-* are proved on `hbm4_ecc_cache`,
 > which is not instantiated in the design.
 
 ### 4.7 NHI, CSR, sequencer
@@ -217,7 +220,7 @@ property and still only be a sampling argument.
 >   no overflow; reads and acks out intact, once each, in order; conservation; exact read
 >   reservation; no completion held while the channel is free; and the ack-wait bound.
 > - **P-NHI-2** (every request produces exactly one response) is proved for the completion queue
->   only, not for the whole slice, which no proof covers (OPEN-14). The slice tests check it
+>   only, not for the whole slice, which only the bounded `fv_pc_slice` covers (Rev 1.8). The slice tests check it
 >   end to end in strict mode.
 > - **`fv_nhi_target`** no longer assumes A10.
 
@@ -452,7 +455,7 @@ timings that are not the ones in the silicon. Track it in
 > datasheet exists. Several criteria have no implementation in the repository: S2 (the regression runs
 > at reduced geometry, `FV_DEFINES ?= -DFV_SMALL`. `FV_DEFINES=` builds production geometry,
 > but only the timing and address-map proofs have been run that way, in their `prove` mode, and
-> no full-scale BMC at depth ≥ 40 exists), S3 (there is no `mcy`; the 100-mutation
+> no full-scale BMC at depth ≥ 40 exists), S3 (there is no `mcy`; the 112-mutation
 > `formal/mutate.sh` stands in for it), S8 (no coverage is collected) and S11 (there is no
 > Icarus flow). §15 lists what is covered.
 
@@ -593,7 +596,7 @@ bank group** — constraint C2, measured rather than argued.
 
 ## 15. Rev 1.0 — synthesis, and the rest of A1
 
-### Simulation coverage now (Rev 1.7)
+### Simulation coverage now (Rev 1.8)
 
 | Suite | Level | Geometry | Result |
 |---|---|---|---|
@@ -601,6 +604,10 @@ bank group** — constraint C2, measured rather than argued.
 | `test_slice.py` | pseudo-channel slice | **production** | **17/17 pass** |
 | `test_boot.py` | **stack** (4 slices + sequencer at reduced geometry) | reduced | **6/6 pass** |
 | `test_system.py` | **system** (2 stacks, 8 slices, + supervisor) | reduced | **5/5 pass** |
+
+Since Rev 1.8 every suite runs with the RTL's embedded assertions compiled in, so a violated
+block or slice contract fails the test that caused it. Waveforms are opt-in (`TRACE=1`): with
+tracing on, a failing assertion hung Verilator 5.050 instead of ending the run.
 
 Rev 1.7 runs the whole slice suite a second time with inline ECC off (`make SYSECC=0`). It
 fails on the Rev 1.6 decode (OPEN-18) and passes now, at both geometries. The address-map proof

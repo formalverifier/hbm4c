@@ -23,7 +23,7 @@ PKG       := $(RTL)/pkg/hbm4_pkg.sv $(RTL)/pkg/hbm4_timing_pkg.sv
 # SCALING.md).  Full-scale runs use FV_DEFINES= on the command line.
 FV_DEFINES ?= -DFV_SMALL
 
-PROOFS := divc wdataram addrmap addrmap_noecc timing bankst colarb rowarb pool wbuf cmplq cmplq4 refresh nhi rdfifo ecc ecccache errlog linkecc scrub eccinit csr pmgr initseq
+PROOFS := divc wdataram addrmap addrmap_noecc timing dirfsm supervisor seqrom bankst colarb rowarb pool wbuf cmplq cmplq4 refresh nhi rdfifo ecc ecccache errlog linkecc scrub eccinit csr pmgr initseq
 
 .PHONY: all clean $(PROOFS)
 all: $(PROOFS)
@@ -63,6 +63,36 @@ timing:
 	@mkdir -p $(BUILD)
 	$(SV2V) -E Assert -DFORMAL $(FV_DEFINES) --write=$(BUILD)/timing.v $(SRCS)
 	$(SBY) -f timing.sby
+
+dirfsm: SRCS := $(PKG) $(RTL)/core/hbm4_dir_fsm.sv fv_dir_fsm.sv
+dirfsm:
+	@mkdir -p $(BUILD)
+	$(SV2V) -E Assert -DFORMAL $(FV_DEFINES) --write=$(BUILD)/dirfsm.v $(SRCS)
+	$(SBY) -f dirfsm.sby
+
+# The assembled slice, bounded (Rev 1.8, OPEN-14).  Not in PROOFS: it is BMC,
+# and slower than the rest of the suite put together.  `make slice`.
+SLICE_SRCS := $(PKG) $(RTL)/fabric/hbm4_hash.sv $(wildcard $(RTL)/fe/*.sv) \
+              $(wildcard $(RTL)/core/*.sv) $(wildcard $(RTL)/dfi/*.sv) \
+              $(RTL)/ras/hbm4_sys_ecc.sv $(RTL)/ras/hbm4_link_ecc.sv \
+              $(RTL)/slice/hbm4_pc_slice.sv
+slice: SRCS := $(SLICE_SRCS) fv_pc_slice.sv
+slice:
+	@mkdir -p $(BUILD)
+	$(SV2V) -E Assert -DFORMAL $(FV_DEFINES) --write=$(BUILD)/slice.v $(SRCS)
+	$(SBY) -f slice.sby
+
+supervisor: SRCS := $(PKG) $(RTL)/global/hbm4_supervisor.sv fv_supervisor.sv
+supervisor:
+	@mkdir -p $(BUILD)
+	$(SV2V) -E Assert -DFORMAL $(FV_DEFINES) --write=$(BUILD)/supervisor.v $(SRCS)
+	$(SBY) -f supervisor.sby
+
+seqrom: SRCS := $(PKG) $(RTL)/global/hbm4_seq_rom.sv fv_seq_rom.sv
+seqrom:
+	@mkdir -p $(BUILD)
+	$(SV2V) -E Assert -DFORMAL $(FV_DEFINES) --write=$(BUILD)/seqrom.v $(SRCS)
+	$(SBY) -f seqrom.sby
 
 colarb: SRCS := $(PKG) $(RTL)/core/hbm4_rr_arb.sv $(RTL)/core/hbm4_col_arb.sv fv_col_arb.sv
 colarb:

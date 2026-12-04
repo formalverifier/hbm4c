@@ -1,6 +1,6 @@
 # A — Glossary
 
-**HBM4 Memory Controller · Rev 1.7**
+**HBM4 Memory Controller · Rev 1.8**
 
 Every acronym and term used in this documentation set. Written for someone new to DRAM
 controllers; nothing here assumes you have seen the rest of the docs.
